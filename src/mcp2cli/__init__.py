@@ -2665,7 +2665,7 @@ def handle_graphql(
     execute_graphql(
         args, cmd, url, schema, auth_headers, pretty, raw, toon=toon,
         fields_override=fields_override, oauth_provider=oauth_provider,
-        json_output=json_output,
+        head=head, json_output=json_output,
     )
 
     # Record usage after successful execution
@@ -5852,7 +5852,8 @@ def _handle_openapi_mode(
     execute_openapi(
         args, cmd, base_url, auth_headers,
         pre_args.pretty, pre_args.raw, toon=pre_args.toon,
-        oauth_provider=oauth_provider, json_output=pre_args.json_output,
+        oauth_provider=oauth_provider, head=pre_args.head,
+        json_output=pre_args.json_output,
     )
 
     # Record usage after successful execution
