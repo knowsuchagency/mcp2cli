@@ -5767,6 +5767,32 @@ def _resolve_resource_prompt_actions(pre_args):
     return resource_action, resource_uri, prompt_action, prompt_name, prompt_arguments
 
 
+def _openapi_server_url(server: dict) -> str:
+    """A server object's URL with each ``{variable}`` set to its default.
+
+    OpenAPI requires every server variable to declare a default, so a URL
+    such as ``https://{region}.example.com/{basePath}`` is usable as-is.
+    """
+    url = server.get("url", "")
+    variables = server.get("variables")
+    if not isinstance(variables, dict):
+        variables = {}
+
+    def substitute(match):
+        name = match.group(1)
+        variable = variables.get(name)
+        if isinstance(variable, dict) and "default" in variable:
+            return str(variable["default"])
+        print(
+            f"Error: server URL {url!r} uses {{{name}}}, which has no default. "
+            "Use --base-url.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    return re.sub(r"\{([^{}]+)\}", substitute, url)
+
+
 def _handle_openapi_mode(
     pre_args,
     pre: argparse.ArgumentParser,
@@ -5822,7 +5848,7 @@ def _handle_openapi_mode(
     if not base_url:
         servers = spec.get("servers", [])
         if servers and isinstance(servers[0], dict):
-            base_url = servers[0].get("url", "")
+            base_url = _openapi_server_url(servers[0])
         # If base_url is relative or empty, derive from spec source
         if not base_url or not base_url.startswith("http"):
             if pre_args.spec and pre_args.spec.startswith("http"):
