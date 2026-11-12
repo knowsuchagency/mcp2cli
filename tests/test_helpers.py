@@ -661,6 +661,82 @@ class TestExtractMCPCommands:
             assert p.python_type("abc") == "abc"
 
 
+class TestExtractMCPCommandsRefs:
+    """Pydantic-based servers (FastMCP, the official SDK) put enums and nested
+    models in $defs and reference them with $ref."""
+
+    def _param(self, prop, defs):
+        tools = [
+            {
+                "name": "t",
+                "inputSchema": {
+                    "type": "object",
+                    "$defs": defs,
+                    "properties": {"p": prop},
+                },
+            }
+        ]
+        [cmd] = extract_mcp_commands(tools)
+        [param] = cmd.params
+        return param
+
+    def test_int_enum_ref_keeps_type_and_choices(self):
+        param = self._param(
+            {"$ref": "#/$defs/Priority"},
+            {"Priority": {"enum": [1, 2, 3], "title": "Priority", "type": "integer"}},
+        )
+        assert param.python_type is int
+        assert param.choices == [1, 2, 3]
+        assert coerce_value(param.python_type("2"), param.schema) == 2
+
+    def test_ref_keeps_sibling_description(self):
+        param = self._param(
+            {"$ref": "#/$defs/Color", "description": "Paint color"},
+            {"Color": {"enum": ["red", "blue"], "type": "string"}},
+        )
+        assert param.choices == ["red", "blue"]
+        assert param.description == "Paint color"
+
+    def test_optional_enum_ref(self):
+        param = self._param(
+            {"anyOf": [{"$ref": "#/$defs/Color"}, {"type": "null"}], "default": None},
+            {"Color": {"enum": ["red", "blue"], "type": "string"}},
+        )
+        assert param.python_type is str
+        assert param.choices == ["red", "blue"]
+
+    def test_nested_model_ref_is_a_json_object(self):
+        param = self._param(
+            {"$ref": "#/$defs/Address"},
+            {"Address": {"type": "object", "properties": {"city": {"type": "string"}}}},
+        )
+        assert param.description.endswith("(JSON object)")
+        assert coerce_value('{"city": "Oslo"}', param.schema) == {"city": "Oslo"}
+
+    def test_array_of_int_enum_refs(self):
+        param = self._param(
+            {"type": "array", "items": {"$ref": "#/$defs/Priority"}},
+            {"Priority": {"enum": [1, 2, 3], "type": "integer"}},
+        )
+        assert coerce_value("1,3", param.schema) == [1, 3]
+
+    def test_dangling_ref_is_left_alone(self):
+        param = self._param({"$ref": "#/$defs/Missing", "description": "d"}, {})
+        assert param.schema == {"$ref": "#/$defs/Missing", "description": "d"}
+
+    def test_self_referencing_model_does_not_loop(self):
+        param = self._param(
+            {"$ref": "#/$defs/Node"},
+            {
+                "Node": {
+                    "type": "object",
+                    "properties": {"child": {"$ref": "#/$defs/Node"}},
+                }
+            },
+        )
+        assert param.schema["type"] == "object"
+
+
 class TestBuildArgparseReservedFlags:
     """A tool property named help/stdin used to raise 'conflicting option
     string' during parser build, killing every command on that server."""
