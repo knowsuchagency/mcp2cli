@@ -2547,6 +2547,12 @@ def _build_graphql_document(
         selection = f"{{ {fields_override} }}"
     elif cmd.graphql_return_type:
         selection = _build_selection_set(cmd.graphql_return_type, types_by_name)
+        named, _, _ = _unwrap_type(cmd.graphql_return_type)
+        if not selection and named.get("kind") in ("OBJECT", "INTERFACE", "UNION"):
+            # A composite field must select something. Unions have no fields
+            # of their own, and an object whose fields are all nested objects
+            # can come out empty too; __typename is valid on every one of them.
+            selection = "{ __typename }"
     else:
         selection = ""
 

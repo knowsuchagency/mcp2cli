@@ -239,6 +239,59 @@ class TestBuildSelectionSet:
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Composite return types that yield no automatic selection
+# ---------------------------------------------------------------------------
+
+
+def _named(kind, name):
+    return {"kind": kind, "name": name, "ofType": None}
+
+
+_COMPOSITE_SCHEMA = {
+    "queryType": {"name": "Query"},
+    "mutationType": None,
+    "types": [
+        {
+            "kind": "OBJECT",
+            "name": "Query",
+            "fields": [
+                {"name": "search", "args": [],
+                 "type": {"kind": "LIST", "name": None,
+                          "ofType": _named("UNION", "SearchResult")}},
+                {"name": "viewer", "args": [], "type": _named("OBJECT", "Viewer")},
+                {"name": "count", "args": [], "type": _named("SCALAR", "Int")},
+            ],
+        },
+        {"kind": "UNION", "name": "SearchResult", "fields": None},
+        # Every field is an object nested past the default depth.
+        {"kind": "OBJECT", "name": "Viewer",
+         "fields": [{"name": "org", "args": [], "type": _named("OBJECT", "Org")}]},
+        {"kind": "OBJECT", "name": "Org",
+         "fields": [{"name": "owner", "args": [], "type": _named("OBJECT", "Viewer")}]},
+        {"kind": "SCALAR", "name": "Int"},
+    ],
+}
+
+
+class TestCompositeSelectionFallback:
+    def _document(self, name):
+        cmds = {c.name: c for c in mcp2cli.extract_graphql_commands(_COMPOSITE_SCHEMA)}
+        document, _, _ = mcp2cli._build_graphql_document(
+            cmds[name], argparse.Namespace(), _COMPOSITE_SCHEMA
+        )
+        return document
+
+    def test_union_return_selects_typename(self):
+        assert self._document("search") == "query { search { __typename } }"
+
+    def test_object_with_only_deep_object_fields_selects_typename(self):
+        assert self._document("viewer") == "query { viewer { __typename } }"
+
+    def test_scalar_return_has_no_selection(self):
+        assert "count {" not in self._document("count")
+
+
 class TestExtractGraphQLCommands:
     def test_extract_commands(self, graphql_schema):
         commands = mcp2cli.extract_graphql_commands(graphql_schema)
