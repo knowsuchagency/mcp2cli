@@ -596,3 +596,80 @@ class TestGraphQLNameCollisions:
         )
         assert field_name == "get_user"
         assert document.startswith("mutation {")
+
+
+# ---------------------------------------------------------------------------
+# Error responses
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def canned_graphql():
+    """A GraphQL endpoint that answers every request with one fixed response."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    response: dict = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            body = json.dumps(response).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/graphql", response
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+class TestGraphQLErrors:
+    def _execute(self, url, graphql_schema):
+        commands = mcp2cli.extract_graphql_commands(graphql_schema)
+        cmd = next(c for c in commands if c.name == "user")
+        args = argparse.Namespace(id="404", stdin=False, req_json=None)
+        mcp2cli.execute_graphql(args, cmd, url, graphql_schema, [], False, False)
+
+    def test_field_error_with_null_field_exits_nonzero(
+        self, canned_graphql, graphql_schema, capsys
+    ):
+        url, response = canned_graphql
+        response.update(
+            {
+                "data": {"user": None},
+                "errors": [{"message": "user not found", "path": ["user"]}],
+            }
+        )
+        with pytest.raises(SystemExit) as exc:
+            self._execute(url, graphql_schema)
+        assert exc.value.code == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "GraphQL error: user not found" in captured.err
+
+    def test_partial_data_with_errors_is_still_printed(
+        self, canned_graphql, graphql_schema, capsys
+    ):
+        url, response = canned_graphql
+        response.update(
+            {
+                "data": {"user": {"id": "1", "name": "Alice", "address": None}},
+                "errors": [{"message": "address unavailable", "path": ["user", "address"]}],
+            }
+        )
+        self._execute(url, graphql_schema)
+        out = json.loads(capsys.readouterr().out)
+        assert out["data"]["user"]["name"] == "Alice"
+        assert out["errors"][0]["message"] == "address unavailable"
