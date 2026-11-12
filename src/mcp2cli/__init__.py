@@ -2103,6 +2103,36 @@ def print_tool_schema(tools: list[dict], query: str, pretty: bool = False) -> No
 # ---------------------------------------------------------------------------
 
 
+def _inline_schema_refs(schema: dict) -> dict:
+    """Inline the local ``#/...`` $refs of one tool's inputSchema.
+
+    Pydantic-based servers (FastMCP, the official Python SDK) put every enum
+    and nested model in ``$defs`` and point at it with ``$ref``. Keywords
+    beside a ``$ref``, such as a field's own description, are kept over the
+    referenced definition's (JSON Schema 2020-12). A cycle or a dangling
+    reference is left as it is.
+    """
+
+    def walk(node, seen):
+        if isinstance(node, list):
+            return [walk(item, seen) for item in node]
+        if not isinstance(node, dict):
+            return node
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/") and ref not in seen:
+            try:
+                target = _json_pointer_lookup(schema, _json_pointer_tokens(ref[2:]))
+            except LookupError:
+                target = None
+            if isinstance(target, dict):
+                siblings = {k: v for k, v in node.items() if k != "$ref"}
+                resolved = walk(copy.deepcopy(target), seen | {ref})
+                return {**resolved, **walk(siblings, seen)}
+        return {k: walk(v, seen) for k, v in node.items()}
+
+    return walk(schema, frozenset())
+
+
 def extract_mcp_commands(tools: list[dict]) -> list[CommandDef]:
     commands: list[CommandDef] = []
     base_names = [to_kebab(tool.get("name", "unknown")) for tool in tools]
@@ -2134,7 +2164,7 @@ def extract_mcp_commands(tools: list[dict]) -> list[CommandDef]:
 
     for tool, name in zip(tools, cli_names):
         desc = tool.get("description", "")
-        schema = tool.get("inputSchema", {})
+        schema = _inline_schema_refs(tool.get("inputSchema") or {})
         required_fields = set(schema.get("required", []))
         params: list[ParamDef] = []
 
