@@ -2596,7 +2596,11 @@ def execute_graphql(
 
     result = resp.json()
     if "errors" in result:
-        if not result.get("data"):
+        data = result.get("data")
+        # The document selects a single root field, so errors alongside a null
+        # value for it (the shape a resolver error produces) mean the call
+        # failed, even though "data" itself is a non-empty object.
+        if not isinstance(data, dict) or data.get(field_name) is None:
             msgs = "; ".join(e.get("message", "") for e in result["errors"])
             print(f"GraphQL error: {msgs}", file=sys.stderr)
             sys.exit(1)
