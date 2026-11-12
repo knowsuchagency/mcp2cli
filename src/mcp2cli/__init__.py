@@ -3373,6 +3373,23 @@ def _serialize_openapi_path_param(value, param: ParamDef) -> str:
     return serialized
 
 
+# RFC 6265 cookie-octet minus "%": everything else is percent-encoded.
+_COOKIE_SAFE = "!#$&'()*+-./:<=>?@[]^_`{|}~"
+
+
+def _simple_style_value(value, param: ParamDef) -> str:
+    """Serialize a header or cookie value: lowercase booleans, and join an
+    array's items with commas, as OpenAPI's simple/form styles do."""
+    value = coerce_value(value, param.schema)
+
+    def atom(v):
+        return str(v).lower() if isinstance(v, bool) else str(v)
+
+    if isinstance(value, list):
+        return ",".join(atom(v) for v in value if v is not None)
+    return atom(value)
+
+
 def _collect_openapi_params(
     cmd: CommandDef,
     args: argparse.Namespace,
@@ -3399,6 +3416,7 @@ def _collect_openapi_params(
     # Query and header values are transport metadata on every verb, so gather
     # them once here -- including when --stdin supplies the body, which used to
     # skip the header pass entirely and silently drop header parameters.
+    cookies: list[str] = []
     for p in cmd.params:
         val = getattr(args, _param_dest(p), None)
         if val is None:
@@ -3406,7 +3424,14 @@ def _collect_openapi_params(
         if p.location == "query":
             query_params[p.original_name] = coerce_value(val, p.schema)
         elif p.location == "header":
-            extra_headers[p.original_name] = str(val)
+            extra_headers[p.original_name] = _simple_style_value(val, p)
+        elif p.location == "cookie":
+            cookies.append(
+                f"{p.original_name}="
+                f"{quote(_simple_style_value(val, p), safe=_COOKIE_SAFE)}"
+            )
+    if cookies:
+        extra_headers["Cookie"] = "; ".join(cookies)
 
     if cmd.method != "get":
         body = resolve_json_input(args, cmd, "OpenAPI request body")
@@ -3475,6 +3500,11 @@ def execute_openapi(
     json_output: bool = False,
 ):
     path, query_params, extra_headers, body, files = _collect_openapi_params(cmd, args)
+    if "Cookie" in extra_headers:
+        # Add to, rather than replace, a Cookie given with --auth-header.
+        given = [v for k, v in auth_headers if k.lower() == "cookie"]
+        auth_headers = [(k, v) for k, v in auth_headers if k.lower() != "cookie"]
+        extra_headers["Cookie"] = "; ".join([*given, extra_headers["Cookie"]])
     url = base_url.rstrip("/") + path
     if query_params:
         # Append to, rather than replace, any query string the spec path or
