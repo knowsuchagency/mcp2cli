@@ -1976,9 +1976,8 @@ def extract_openapi_commands(spec: dict) -> list[CommandDef]:
             rb_content = details.get("requestBody", {}).get("content", {})
             multipart_schema = rb_content.get("multipart/form-data", {}).get("schema", {})
             json_schema = rb_content.get("application/json", {}).get("schema", {})
-            form_schema = rb_content.get(
-                "application/x-www-form-urlencoded", {}
-            ).get("schema", {})
+            form_media = rb_content.get("application/x-www-form-urlencoded", {})
+            form_schema = form_media.get("schema", {})
 
             mp_props = multipart_schema.get("properties", {})
             # Only the exact "application/json" key matched above; fall back to
@@ -2005,7 +2004,7 @@ def extract_openapi_commands(spec: dict) -> list[CommandDef]:
             elif mp_props:
                 rb_schema = multipart_schema
                 cmd_content_type = "multipart/form-data"
-            elif form_schema.get("properties"):
+            elif form_schema:
                 rb_schema = form_schema
                 cmd_content_type = "application/x-www-form-urlencoded"
             else:
@@ -2014,7 +2013,12 @@ def extract_openapi_commands(spec: dict) -> list[CommandDef]:
 
             required_fields = set(rb_schema.get("required", []))
             properties = rb_schema.get("properties", {})
-            has_body = bool(properties)
+            # A form body without top-level properties still gets --stdin and
+            # --req-json, so it can be sent at all.
+            has_body = bool(properties) or (
+                cmd_content_type == "application/x-www-form-urlencoded"
+            )
+            form_encoding = form_media.get("encoding", {})
 
             for prop_name, prop_schema in properties.items():
                 prop_schema = _collapse_nullable(prop_schema)
@@ -2037,6 +2041,10 @@ def extract_openapi_commands(spec: dict) -> list[CommandDef]:
                     location=loc,
                     schema=prop_schema,
                 )
+                if cmd_content_type == "application/x-www-form-urlencoded":
+                    enc = form_encoding.get(prop_name, {})
+                    p.style = enc.get("style", "form")
+                    p.explode = enc.get("explode", p.style == "form")
                 params.append(p)
 
             commands.append(
@@ -3560,6 +3568,56 @@ def _serialize_openapi_query_object(name: str, value: dict, param: ParamDef) -> 
     return f"{encoded_name}={separator.join(atoms)}"
 
 
+def _form_atom(value) -> str:
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    return str(value)
+
+
+def _deep_object_fields(name: str, value, fields: dict) -> None:
+    """Flatten *value* into ``name[key][0]=...`` fields, the way deepObject
+    bodies such as Stripe's ``metadata`` and ``line_items`` are sent."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if v is not None:
+                _deep_object_fields(f"{name}[{k}]", v, fields)
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            if v is not None:
+                _deep_object_fields(f"{name}[{i}]", v, fields)
+    else:
+        fields[name] = _form_atom(value)
+
+
+def _encode_openapi_form_body(cmd: CommandDef, body: dict) -> dict:
+    """Turn a form-urlencoded body into flat fields per each property's
+    encoding style; httpx then encodes them and repeats list values."""
+    params = {p.original_name: p for p in cmd.params if p.location == "body"}
+    fields: dict = {}
+    for name, value in body.items():
+        if value is None:
+            continue
+        param = params.get(name)
+        style = param.style if param else "form"
+        explode = param.explode if param else True
+        if style == "deepObject":
+            _deep_object_fields(name, value, fields)
+        elif isinstance(value, dict):
+            pairs = [(str(k), _form_atom(v)) for k, v in value.items() if v is not None]
+            if explode:
+                fields.update(pairs)
+            else:
+                fields[name] = ",".join(a for pair in pairs for a in pair)
+        elif isinstance(value, list):
+            atoms = [_form_atom(v) for v in value if v is not None]
+            fields[name] = atoms if explode else ",".join(atoms)
+        else:
+            fields[name] = _form_atom(value)
+    return fields
+
+
 def _serialize_openapi_query_params(cmd: CommandDef, query_params: dict) -> str:
     """Encode query array atoms before joining their OpenAPI delimiters."""
     parameters = {p.original_name: p for p in cmd.params if p.location == "query"}
@@ -3613,6 +3671,16 @@ def execute_openapi(
         "multipart/form-data",
         "application/x-www-form-urlencoded",
     )
+    if cmd.content_type == "application/x-www-form-urlencoded" and files is None:
+        if body is not None and not isinstance(body, dict):
+            print(
+                "Error: this operation takes a form body; pass a JSON object, "
+                f"not {type(body).__name__}.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        if body is not None:
+            body = _encode_openapi_form_body(cmd, body)
     headers = _build_http_headers(auth_headers, multipart=is_form)
     headers.update(extra_headers)
     if _is_json_media_type(cmd.content_type) and not any(
