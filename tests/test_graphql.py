@@ -315,6 +315,13 @@ class TestGraphQLIntegration:
         assert len(data) >= 2
         assert data[0]["name"] == "Alice"
 
+    def test_head_limits_list_output(self, graphql_server):
+        r = _run(["--graphql", graphql_server, "--head", "1", "users"])
+        assert r.returncode == 0, r.stderr
+        data = json.loads(r.stdout)
+        assert len(data) == 1
+        assert data[0]["name"] == "Alice"
+
     def test_query_user_by_id(self, graphql_server):
         r = _run(["--graphql", graphql_server, "user", "--id", "1"])
         assert r.returncode == 0

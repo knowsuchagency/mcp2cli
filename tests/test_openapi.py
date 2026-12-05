@@ -148,6 +148,13 @@ class TestExecuteOpenAPI:
         data = json.loads(r.stdout)
         assert len(data) == 1
 
+    def test_head_limits_list_output(self, petstore_server):
+        full = json.loads(self._run(petstore_server, "list-pets").stdout)
+        assert len(full) > 1
+        r = self._run(petstore_server, "--head", "1", "list-pets")
+        assert r.returncode == 0, r.stderr
+        assert json.loads(r.stdout) == full[:1]
+
     def test_list_pets_by_status(self, petstore_server):
         r = self._run(petstore_server, "list-pets", "--status", "sold")
         assert r.returncode == 0
