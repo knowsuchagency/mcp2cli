@@ -1,8 +1,11 @@
 """Shared fixtures for mcp2cli tests."""
 
 import json
+import os
 import re
+import shutil
 import sys
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -337,28 +340,57 @@ def mcp_test_server_cmd():
     return f"{sys.executable} {server_path}"
 
 
+def _short_tmp_dir() -> Path:
+    """A fresh directory with a short path.
+
+    Session daemons bind AF_UNIX sockets under the cache dir, and macOS caps
+    a socket path at 104 bytes -- pytest's tmp_path under /var/folders is
+    already longer than that, so ``bind`` fails with "AF_UNIX path too long".
+    """
+    base = "/tmp" if os.path.isdir("/tmp") else None
+    return Path(tempfile.mkdtemp(prefix="mcp2cli-", dir=base))
+
+
 @pytest.fixture(autouse=True)
-def _clean_cache(tmp_path, monkeypatch):
-    """Redirect cache dir to tmp for all tests."""
+def _clean_cache(monkeypatch):
+    """Keep every test away from the real ~/.cache and ~/.config.
+
+    Paths derived from CACHE_DIR at import time are patched too, and the
+    environment is set so mcp2cli subprocesses and session daemons -- fresh
+    interpreters that only see the environment -- use the same directories.
+    """
     import mcp2cli
 
-    monkeypatch.setattr(mcp2cli, "CACHE_DIR", tmp_path / "cache")
+    root = _short_tmp_dir()
+    cache = root / "cache"
+    monkeypatch.setenv("MCP2CLI_CACHE_DIR", str(cache))
+    monkeypatch.setenv("MCP2CLI_CONFIG_DIR", str(root / "config"))
+    monkeypatch.setattr(mcp2cli, "CACHE_DIR", cache)
+    monkeypatch.setattr(mcp2cli, "USAGE_FILE", cache / "usage.json")
+    monkeypatch.setattr(mcp2cli, "OAUTH_DIR", cache / "oauth")
+    monkeypatch.setattr(mcp2cli, "SESSIONS_DIR", cache / "sessions")
+    monkeypatch.setattr(mcp2cli, "CONFIG_DIR", root / "config")
+    monkeypatch.setattr(mcp2cli, "BAKED_FILE", root / "config" / "baked.json")
+    yield
+    shutil.rmtree(root, ignore_errors=True)
 
 
 @pytest.fixture
-def session_home(tmp_path, monkeypatch):
+def session_home(monkeypatch):
     """Point this process *and* spawned session daemons at a throwaway cache.
 
     The daemon is a fresh interpreter, so only the environment reaches it.
     """
     import mcp2cli
 
-    cache = tmp_path / "session-cache"
+    root = _short_tmp_dir()
+    cache = root / "session-cache"
     sessions = cache / "sessions"
     monkeypatch.setenv("MCP2CLI_CACHE_DIR", str(cache))
     monkeypatch.setattr(mcp2cli, "CACHE_DIR", cache)
     monkeypatch.setattr(mcp2cli, "SESSIONS_DIR", sessions)
-    return sessions
+    yield sessions
+    shutil.rmtree(root, ignore_errors=True)
 
 
 @pytest.fixture
