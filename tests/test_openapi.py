@@ -960,3 +960,112 @@ class TestStrictBodySchemaOnTheWire:
             "--no-archived": {"archived": "false"},
             "--archived": {"archived": "true"},
         }
+
+
+def _run_form_command(tmp_path, media, args):
+    class Echo(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"] or 0)).decode()
+            payload = json.dumps({"type": self.headers["Content-Type"], "body": body}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Echo)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        spec = {
+            "openapi": "3.0.0",
+            "info": {"title": "form", "version": "1"},
+            "servers": [{"url": f"http://127.0.0.1:{server.server_port}"}],
+            "paths": {
+                "/messages": {
+                    "post": {
+                        "operationId": "createMessage",
+                        "requestBody": {
+                            "content": {"application/x-www-form-urlencoded": media}
+                        },
+                        "responses": {"200": {"description": "ok"}},
+                    }
+                }
+            },
+        }
+        spec_path = tmp_path / "openapi.json"
+        spec_path.write_text(json.dumps(spec))
+        return subprocess.run(
+            [sys.executable, "-m", "mcp2cli", "--spec", str(spec_path), "--json",
+             "create-message", *args],
+            capture_output=True, text=True, timeout=15,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_form_urlencoded_body_is_sent_as_form(tmp_path):
+    media = {
+        "schema": {
+            "type": "object",
+            "required": ["To"],
+            "properties": {"To": {"type": "string"}, "Body": {"type": "string"}},
+        }
+    }
+    result = _run_form_command(
+        tmp_path, media, ["--to", "+15550100", "--body", "hi there"]
+    )
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)
+    assert data["type"] == "application/x-www-form-urlencoded"
+    assert data["body"] == "To=%2B15550100&Body=hi+there"
+
+
+def test_form_urlencoded_body_follows_encoding_styles(tmp_path):
+    media = {
+        "schema": {
+            "type": "object",
+            "properties": {
+                "metadata": {"type": "object"},
+                "line_items": {"type": "array", "items": {"type": "object"}},
+                "tags": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+        "encoding": {
+            "metadata": {"style": "deepObject", "explode": True},
+            "line_items": {"style": "deepObject", "explode": True},
+        },
+    }
+    result = _run_form_command(
+        tmp_path,
+        media,
+        [
+            "--metadata", '{"order": "7"}',
+            "--line-items", '[{"price": "p_1", "quantity": 2}]',
+            "--tags", '["a", "b"]',
+        ],
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["body"] == (
+        "metadata%5Border%5D=7"
+        "&line_items%5B0%5D%5Bprice%5D=p_1&line_items%5B0%5D%5Bquantity%5D=2"
+        "&tags=a&tags=b"
+    )
+
+
+def test_form_urlencoded_body_without_properties_takes_req_json(tmp_path):
+    media = {"schema": {"type": "object", "additionalProperties": True}}
+    result = _run_form_command(tmp_path, media, ["--req-json", '{"grant_type": "x"}'])
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["body"] == "grant_type=x"
+
+
+def test_form_urlencoded_body_rejects_a_json_list(tmp_path):
+    media = {"schema": {"type": "object", "properties": {"To": {"type": "string"}}}}
+    result = _run_form_command(tmp_path, media, ["--req-json", '[{"To": "x"}]'])
+    assert result.returncode == 1
+    assert "Traceback" not in result.stderr
+    assert "takes a form body" in result.stderr
