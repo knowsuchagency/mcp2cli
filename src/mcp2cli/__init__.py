@@ -1830,6 +1830,18 @@ def _openapi_natural_names(spec: dict) -> set[str]:
     return names
 
 
+def _is_json_media_type(media_type: str | None) -> bool:
+    """True for application/json, with or without parameters such as
+    ``; charset=utf-8``, and for structured-syntax ``+json`` types such as
+    ``application/merge-patch+json`` (RFC 7396) or ``application/vnd.api+json``."""
+    if not media_type:
+        return False
+    base = media_type.split(";", 1)[0].strip().lower()
+    return base == "application/json" or (
+        base.startswith("application/") and base.endswith("+json")
+    )
+
+
 def _unique_openapi_name(
     name: str, method: str, reserved: set[str], used: set[str]
 ) -> str:
@@ -1915,6 +1927,13 @@ def extract_openapi_commands(spec: dict) -> list[CommandDef]:
             json_schema = rb_content.get("application/json", {}).get("schema", {})
 
             mp_props = multipart_schema.get("properties", {})
+            # Only the exact "application/json" key matched above; fall back to
+            # the first other JSON media type the operation declares.
+            json_media_type = "application/json" if json_schema else next(
+                (t for t in rb_content if _is_json_media_type(t)), None
+            )
+            if not json_schema and json_media_type:
+                json_schema = rb_content[json_media_type].get("schema", {})
             has_binary = any(
                 p.get("format") == "binary" for p in mp_props.values()
             )
@@ -1924,7 +1943,11 @@ def extract_openapi_commands(spec: dict) -> list[CommandDef]:
                 cmd_content_type = "multipart/form-data"
             elif json_schema:
                 rb_schema = json_schema
-                cmd_content_type = None
+                # None means plain application/json; keep any other JSON type
+                # so the request declares what the operation asked for.
+                cmd_content_type = (
+                    None if json_media_type == "application/json" else json_media_type
+                )
             elif mp_props:
                 rb_schema = multipart_schema
                 cmd_content_type = "multipart/form-data"
@@ -3532,6 +3555,11 @@ def execute_openapi(
     is_multipart = files is not None or cmd.content_type == "multipart/form-data"
     headers = _build_http_headers(auth_headers, multipart=is_multipart)
     headers.update(extra_headers)
+    if _is_json_media_type(cmd.content_type) and not any(
+        k.lower() == "content-type" for k, _ in auth_headers
+    ):
+        # Declare the operation's own JSON type; --auth-header still wins.
+        headers["Content-Type"] = cmd.content_type
 
     try:
         with httpx.Client(timeout=60, auth=oauth_provider) as client:
