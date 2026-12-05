@@ -415,12 +415,23 @@ class TestResolveRefs:
 
     def test_circular_ref_safe(self):
         spec = {
-            "a": {"$ref": "#/b"},
-            "b": {"$ref": "#/a"},
+            "paths": {
+                "/x": {
+                    "post": {
+                        "requestBody": {"$ref": "#/components/requestBodies/A"},
+                    }
+                }
+            },
+            "components": {
+                "requestBodies": {
+                    "A": {"$ref": "#/components/requestBodies/B"},
+                    "B": {"$ref": "#/components/requestBodies/A"},
+                }
+            },
         }
         resolved = resolve_refs(spec)
         # Should not infinite loop — returns node with $ref intact
-        assert "$ref" in resolved["a"] or "$ref" in resolved["b"]
+        assert "$ref" in resolved["paths"]["/x"]["post"]["requestBody"]
 
     def test_operation_responses_left_unresolved(self):
         spec = {
@@ -440,6 +451,28 @@ class TestResolveRefs:
         op = resolve_refs(spec)["paths"]["/x"]["get"]
         assert op["parameters"][0]["name"] == "p"
         assert op["responses"]["200"] == {"$ref": "#/components/responses/R"}
+
+    def test_responses_and_callbacks_left_unresolved_for_every_method(self):
+        ref = {"$ref": "#/components/responses/R"}
+        spec = {
+            "paths": {
+                "/x": {
+                    "options": {"responses": {"200": ref}},
+                    "post": {
+                        "responses": {"200": ref},
+                        "callbacks": {"cb": {"$ref": "#/components/callbacks/C"}},
+                    },
+                }
+            },
+            "components": {
+                "responses": {"R": {"description": "ok"}},
+                "callbacks": {"C": {"{$request.body#/url}": {}}},
+            },
+        }
+        item = resolve_refs(spec)["paths"]["/x"]
+        assert item["options"]["responses"]["200"] == ref
+        assert item["post"]["responses"]["200"] == ref
+        assert item["post"]["callbacks"]["cb"] == {"$ref": "#/components/callbacks/C"}
 
 
 class TestExtractOpenAPICommands:

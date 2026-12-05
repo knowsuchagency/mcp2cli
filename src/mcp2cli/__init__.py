@@ -1774,8 +1774,9 @@ def resolve_refs(spec: dict) -> dict:
             return [_resolve(item, root, seen) for item in node]
         return node
 
-    # Only operations are read after loading. Their responses are skipped:
-    # inlining them on a densely linked spec (Stripe) grows without bound.
+    # Only operations are read after loading. Their responses and callbacks
+    # are skipped: inlining them on a densely linked spec (Stripe) grows
+    # without bound.
     paths = spec.get("paths") or {}
     for path, item in paths.items():
         if not isinstance(item, dict):
@@ -1784,9 +1785,11 @@ def resolve_refs(spec: dict) -> dict:
             paths[path] = _resolve(item, spec, set())
             continue
         for key, value in item.items():
-            if key in _OPENAPI_METHODS and isinstance(value, dict):
+            if key in _HTTP_METHODS and isinstance(value, dict):
                 item[key] = {
-                    k: v if k == "responses" else _resolve(v, spec, set())
+                    k: v
+                    if k in ("responses", "callbacks")
+                    else _resolve(v, spec, set())
                     for k, v in value.items()
                 }
             else:
@@ -1874,6 +1877,7 @@ def _merge_openapi_parameters(path_level, operation_level) -> list[dict]:
             merged[(param["name"], param.get("in", "query"))] = param
     return list(merged.values())
 _OPENAPI_METHODS = ("get", "post", "put", "delete", "patch")
+_HTTP_METHODS = (*_OPENAPI_METHODS, "head", "options", "trace")
 
 
 def _openapi_operation_name(path: str, method: str, details: dict) -> str:
