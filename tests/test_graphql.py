@@ -673,3 +673,16 @@ class TestGraphQLErrors:
         out = json.loads(capsys.readouterr().out)
         assert out["data"]["user"]["name"] == "Alice"
         assert out["errors"][0]["message"] == "address unavailable"
+
+    @pytest.mark.parametrize("errors", [None, []])
+    def test_null_field_without_errors_is_not_a_failure(
+        self, canned_graphql, graphql_schema, capsys, errors
+    ):
+        # A null root field is a valid "not found" answer; only a non-empty
+        # errors list marks the call as failed.
+        url, response = canned_graphql
+        response.update({"data": {"user": None}, "errors": errors})
+        self._execute(url, graphql_schema)
+        captured = capsys.readouterr()
+        assert json.loads(captured.out) is None
+        assert captured.err == ""

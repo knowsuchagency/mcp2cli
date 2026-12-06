@@ -2675,7 +2675,7 @@ def execute_graphql(
         _handle_http_error(resp)
 
     result = resp.json()
-    if "errors" in result:
+    if result.get("errors"):
         data = result.get("data")
         # The document selects a single root field, so errors alongside a null
         # value for it (the shape a resolver error produces) mean the call
@@ -2688,7 +2688,7 @@ def execute_graphql(
         output_result(result, pretty=pretty, raw=raw, toon=toon, head=head, json_output=json_output)
         return
 
-    data = result.get("data", {})
+    data = result.get("data") or {}
     # Extract the specific field's data
     field_data = data.get(field_name, data)
     output_result(field_data, pretty=pretty, raw=raw, toon=toon, head=head, json_output=json_output)
