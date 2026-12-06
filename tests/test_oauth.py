@@ -887,6 +887,289 @@ class TestBuildOAuthProvider:
         assert 1024 <= port <= 65535
 
 
+@pytest.mark.parametrize("expired", [False, True])
+@pytest.mark.parametrize("operation", ["openapi-schema", "graphql-schema", "openapi-call", "graphql-call"])
+def test_oauth_http_requests_use_sdk_auth(
+    operation, expired, tmp_path, monkeypatch, capsys, petstore_spec, graphql_schema,
+):
+    import argparse
+    import anyio
+    from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+    from mcp.shared import _httpx_utils
+
+    sdk_httpx = _sdk_httpx()
+    monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
+    monkeypatch.setattr(mcp2cli, "CACHE_DIR", tmp_path / "cache")
+    url = "https://example.com/api"
+    storage = mcp2cli.FileTokenStorage(url)
+
+    async def seed():
+        await storage.set_client_info(OAuthClientInformationFull(
+            client_id="test-client", redirect_uris=["http://127.0.0.1:19876/callback"],
+        ))
+        await storage.set_tokens(OAuthToken(
+            access_token="old-token", token_type="Bearer",
+            refresh_token="refresh-token", expires_in=3600,
+        ))
+
+    anyio.run(seed)
+    if expired:
+        storage._tokens_meta_path.write_text(json.dumps({"expires_at": 1}))
+    provider = mcp2cli.build_oauth_provider(
+        url, redirect_uri="http://127.0.0.1:19876/callback", manual_callback=True,
+    )
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        if request.url.path == "/token":
+            assert b"grant_type=refresh_token" in request.content
+            assert b"refresh_token=refresh-token" in request.content
+            return sdk_httpx.Response(200, json={
+                "access_token": "new-token", "token_type": "Bearer", "expires_in": 3600,
+            })
+        expected_token = "new-token" if expired else "old-token"
+        assert request.headers["Authorization"] == f"Bearer {expected_token}"
+        if operation == "openapi-schema":
+            return sdk_httpx.Response(200, json=petstore_spec)
+        if operation == "graphql-schema":
+            assert "__schema" in json.loads(request.content)["query"]
+            return sdk_httpx.Response(200, json={"data": {"__schema": graphql_schema}})
+        if operation == "openapi-call":
+            assert request.url.params["tag"] == "a b"
+            return sdk_httpx.Response(200, json={"ok": True})
+        assert "status" in json.loads(request.content)["query"]
+        return sdk_httpx.Response(200, json={"data": {"status": "ready"}})
+
+    monkeypatch.setattr(
+        _httpx_utils, "create_mcp_http_client",
+        lambda **kwargs: sdk_httpx.AsyncClient(
+            transport=sdk_httpx.MockTransport(respond), **kwargs,
+        ),
+    )
+    if operation == "openapi-schema":
+        assert mcp2cli.load_openapi_spec(url, [], None, 0, True, provider)["paths"]
+    elif operation == "graphql-schema":
+        assert mcp2cli.load_graphql_schema(url, [], None, 0, True, provider) == graphql_schema
+    elif operation == "openapi-call":
+        cmd = mcp2cli.CommandDef(name="status", method="get", path="/api", params=[
+            mcp2cli.ParamDef("tag", "tag", str, location="query"),
+        ])
+        args = argparse.Namespace(tag="a b")
+        mcp2cli.execute_openapi(args, cmd, "https://example.com", [], False, False,
+                               oauth_provider=provider, json_output=True)
+        assert json.loads(capsys.readouterr().out) == {"ok": True}
+    else:
+        cmd = mcp2cli.CommandDef(
+            name="status", graphql_operation_type="query", graphql_field_name="status",
+            graphql_return_type={"kind": "SCALAR", "name": "String"},
+        )
+        mcp2cli.execute_graphql(argparse.Namespace(), cmd, url, graphql_schema,
+                               [], False, False, oauth_provider=provider, json_output=True)
+        assert json.loads(capsys.readouterr().out) == "ready"
+    assert len(calls) == (2 if expired else 1)
+    assert str(calls[-1].url).startswith(url)
+    if expired:
+        assert anyio.run(storage.get_tokens).access_token == "new-token"
+
+
+@pytest.mark.parametrize("status", [302, 403, 500])
+def test_sdk_http_errors_remain_readable(status, capsys):
+    response = _sdk_httpx().Response(status, text="request rejected")
+    with pytest.raises(SystemExit) as excinfo:
+        mcp2cli._handle_http_error(response)
+    assert excinfo.value.code == 1
+    assert f"Error {status}: request rejected" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_oauth_multipart_upload(expired, tmp_path, monkeypatch, capsys):
+    import argparse
+    import anyio
+    from email.parser import BytesParser
+    from email.policy import default
+    from mcp.shared import _httpx_utils
+    from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+
+    sdk_httpx = _sdk_httpx()
+    monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
+    url = "https://example.com/upload"
+    storage = mcp2cli.FileTokenStorage(url)
+
+    async def seed():
+        await storage.set_client_info(OAuthClientInformationFull(
+            client_id="test-client", redirect_uris=["http://127.0.0.1:19876/callback"],
+        ))
+        await storage.set_tokens(OAuthToken(
+            access_token="old-token", token_type="Bearer",
+            refresh_token="refresh-token", expires_in=3600,
+        ))
+
+    anyio.run(seed)
+    if expired:
+        storage._tokens_meta_path.write_text(json.dumps({"expires_at": 1}))
+    provider = mcp2cli.build_oauth_provider(
+        url, redirect_uri="http://127.0.0.1:19876/callback", manual_callback=True,
+    )
+    contents = bytes(range(256)) * 513
+    upload = tmp_path / "payload.bin"
+    upload.write_bytes(contents)
+    handles = []
+    collect = mcp2cli._collect_openapi_params
+
+    def collect_with_handles(*args):
+        result = collect(*args)
+        handles.extend(part[1] for part in result[4].values())
+        return result
+
+    monkeypatch.setattr(mcp2cli, "_collect_openapi_params", collect_with_handles)
+    paths = []
+
+    class UploadTransport(sdk_httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            body = await request.aread()
+            paths.append(request.url.path)
+            if request.url.path == "/token":
+                assert b"grant_type=refresh_token" in body
+                assert b"refresh_token=refresh-token" in body
+                return sdk_httpx.Response(200, json={
+                    "access_token": "new-token", "token_type": "Bearer", "expires_in": 3600,
+                })
+            assert request.url.path == "/upload"
+            token = "new-token" if expired else "old-token"
+            assert request.headers["Authorization"] == f"Bearer {token}"
+            assert set(request.extensions["timeout"].values()) == {60}
+            message = BytesParser(policy=default).parsebytes(
+                f"Content-Type: {request.headers['Content-Type']}\r\n\r\n".encode() + body,
+            )
+            assert message.get_content_type() == "multipart/form-data"
+            boundary = message.get_boundary().encode()
+            assert body.startswith(b"--" + boundary + b"\r\n")
+            assert body.endswith(b"--" + boundary + b"--\r\n")
+            parts = {part.get_param("name", header="content-disposition"): part
+                     for part in message.iter_parts()}
+            assert parts["file"].get_filename() == "payload.bin"
+            assert parts["file"].get_payload(decode=True) == contents
+            assert parts["caption"].get_payload(decode=True) == "测试 café".encode("utf-8")
+            assert all(not handle.closed for handle in handles)
+            return sdk_httpx.Response(200, json={"uploaded": True})
+
+    monkeypatch.setattr(
+        _httpx_utils, "create_mcp_http_client",
+        lambda **kwargs: sdk_httpx.AsyncClient(transport=UploadTransport(), **kwargs),
+    )
+    cmd = mcp2cli.CommandDef(
+        name="upload", method="post", path="/upload", content_type="multipart/form-data",
+        params=[mcp2cli.ParamDef("file", "file", str, location="file"),
+                mcp2cli.ParamDef("caption", "caption", str)],
+    )
+    mcp2cli.execute_openapi(
+        argparse.Namespace(file=str(upload), caption="测试 café"), cmd,
+        "https://example.com", [], False, False, oauth_provider=provider, json_output=True,
+    )
+    assert json.loads(capsys.readouterr().out) == {"uploaded": True}
+    assert paths == (["/token", "/upload"] if expired else ["/upload"])
+    assert len(handles) == 1 and handles[0].closed
+    if expired:
+        assert anyio.run(storage.get_tokens).access_token == "new-token"
+
+
+def test_oauth_multipart_upload_over_http(tmp_path, monkeypatch, capsys):
+    import argparse
+    import threading
+    from email.parser import BytesParser
+    from email.policy import default
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    sdk_httpx = _sdk_httpx()
+    received = []
+
+    class TokenAuth(sdk_httpx.Auth):
+        async def async_auth_flow(self, request):
+            request.headers["Authorization"] = "Bearer loopback-token"
+            yield request
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            received.append((self.headers, body))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"uploaded": true}')
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    contents = bytes(range(256)) * 513
+    upload = tmp_path / "network.bin"
+    upload.write_bytes(contents)
+    cmd = mcp2cli.CommandDef(
+        name="upload", method="post", path="/upload", content_type="multipart/form-data",
+        params=[mcp2cli.ParamDef("file", "file", str, location="file"),
+                mcp2cli.ParamDef("caption", "caption", str)],
+    )
+    try:
+        mcp2cli.execute_openapi(
+            argparse.Namespace(file=str(upload), caption="loopback"), cmd,
+            f"http://127.0.0.1:{server.server_port}", [], False, False,
+            oauth_provider=TokenAuth(), json_output=True,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    assert json.loads(capsys.readouterr().out) == {"uploaded": True}
+    assert len(received) == 1
+    headers, body = received[0]
+    assert headers["Authorization"] == "Bearer loopback-token"
+    message = BytesParser(policy=default).parsebytes(
+        f"Content-Type: {headers['Content-Type']}\r\n\r\n".encode() + body,
+    )
+    parts = {part.get_param("name", header="content-disposition"): part
+             for part in message.iter_parts()}
+    assert parts["file"].get_filename() == "network.bin"
+    assert parts["file"].get_payload(decode=True) == contents
+    assert parts["caption"].get_payload(decode=True) == b"loopback"
+
+
+@pytest.mark.parametrize("timeout", [30, 60])
+def test_oauth_request_preserves_redirect_response(timeout, monkeypatch):
+    from mcp.shared import _httpx_utils
+
+    sdk_httpx = _sdk_httpx()
+    calls = []
+
+    class TokenAuth(sdk_httpx.Auth):
+        async def async_auth_flow(self, request):
+            request.headers["Authorization"] = "Bearer test-token"
+            yield request
+
+    async def respond(request):
+        await request.aread()
+        calls.append(request)
+        return sdk_httpx.Response(302, headers={"Location": "https://other.example/target"})
+
+    monkeypatch.setattr(
+        _httpx_utils, "create_mcp_http_client",
+        lambda **kwargs: sdk_httpx.AsyncClient(
+            transport=sdk_httpx.MockTransport(respond), follow_redirects=True, **kwargs,
+        ),
+    )
+    response = mcp2cli._http_request(
+        "GET", "https://example.com/start", timeout=timeout, oauth_provider=TokenAuth(),
+    )
+    assert response.status_code == 302
+    assert len(calls) == 1
+    assert str(calls[0].url) == "https://example.com/start"
+    assert calls[0].headers["Authorization"] == "Bearer test-token"
+    assert set(calls[0].extensions["timeout"].values()) == {timeout}
+
+
 class TestOAuthCLIValidation:
     """Tests for OAuth CLI argument validation."""
 
@@ -910,16 +1193,13 @@ class TestOAuthCLIValidation:
         assert r.returncode != 0
         assert "not supported with --mcp-stdio" in r.stderr
 
-    def test_oauth_with_spec_accepted(self):
-        """--oauth with --spec should not error on the flag itself (may fail on connection)."""
-        r = self._run("--spec", "https://example.com/openapi.json", "--oauth", "--list")
-        # Should NOT contain the old MCP-only error
-        assert "not supported" not in r.stderr
+    def test_oauth_with_spec_accepted(self, petstore_server):
+        r = self._run("--spec", f"{petstore_server}/openapi.json", "--oauth", "--list")
+        assert r.returncode == 0, r.stderr
 
-    def test_oauth_with_graphql_accepted(self):
-        """--oauth with --graphql should not error on the flag itself (may fail on connection)."""
-        r = self._run("--graphql", "https://example.com/graphql", "--oauth", "--list")
-        assert "not supported" not in r.stderr
+    def test_oauth_with_graphql_accepted(self, graphql_server):
+        r = self._run("--graphql", graphql_server, "--oauth", "--list")
+        assert r.returncode == 0, r.stderr
 
     def test_oauth_with_local_spec_needs_base_url(self):
         """--oauth with a local spec file requires --base-url for OAuth discovery."""

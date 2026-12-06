@@ -803,11 +803,26 @@ def _build_http_headers(auth_headers: list[tuple[str, str]], multipart: bool = F
     return headers
 
 
+def _http_request(method: str, url, *, timeout: float, oauth_provider=None, **kwargs):
+    if oauth_provider is None:
+        with httpx.Client(timeout=timeout) as client:
+            return client.request(method, str(url), **kwargs)
+
+    async def request():
+        # The SDK factory selects the HTTP client matching its async OAuth provider.
+        from mcp.shared._httpx_utils import create_mcp_http_client
+
+        async with create_mcp_http_client(auth=oauth_provider) as client:
+            return await client.request(
+                method, str(url), timeout=timeout, follow_redirects=False, **kwargs,
+            )
+
+    return anyio.run(request)
+
+
 def _handle_http_error(resp) -> None:
     """Print error and exit(1) on non-2xx HTTP response."""
-    try:
-        resp.raise_for_status()
-    except httpx.HTTPStatusError:
+    if not 200 <= resp.status_code < 300:
         print(f"Error {resp.status_code}: {resp.text}", file=sys.stderr)
         sys.exit(1)
 
@@ -1803,10 +1818,11 @@ def load_openapi_spec(
                 return cached
 
         headers = dict(auth_headers)
-        with httpx.Client(timeout=30, auth=oauth_provider) as client:
-            resp = client.get(source, headers=headers)
-            resp.raise_for_status()
-            raw = resp.text
+        resp = _http_request(
+            "GET", source, timeout=30, oauth_provider=oauth_provider, headers=headers,
+        )
+        resp.raise_for_status()
+        raw = resp.text
     else:
         raw = Path(source).read_text()
 
@@ -2367,14 +2383,12 @@ def load_graphql_schema(
 
     headers = dict(auth_headers)
     headers.setdefault("Content-Type", "application/json")
-    with httpx.Client(timeout=30, auth=oauth_provider) as client:
-        resp = client.post(
-            url,
-            headers=headers,
-            json={"query": GRAPHQL_INTROSPECTION_QUERY},
-        )
-        resp.raise_for_status()
-        result = resp.json()
+    resp = _http_request(
+        "POST", url, timeout=30, oauth_provider=oauth_provider,
+        headers=headers, json={"query": GRAPHQL_INTROSPECTION_QUERY},
+    )
+    resp.raise_for_status()
+    result = resp.json()
 
     if "errors" in result and not result.get("data"):
         msgs = "; ".join(e.get("message", "") for e in result["errors"])
@@ -2666,13 +2680,11 @@ def execute_graphql(
 
     headers = _build_http_headers(auth_headers)
 
-    with httpx.Client(timeout=60, auth=oauth_provider) as client:
-        resp = client.post(
-            url,
-            headers=headers,
-            json={"query": document, "variables": variables or None},
-        )
-        _handle_http_error(resp)
+    resp = _http_request(
+        "POST", url, timeout=60, oauth_provider=oauth_provider,
+        headers=headers, json={"query": document, "variables": variables or None},
+    )
+    _handle_http_error(resp)
 
     result = resp.json()
     if "errors" in result:
@@ -3613,30 +3625,17 @@ def execute_openapi(
         headers["Content-Type"] = cmd.content_type
 
     try:
-        with httpx.Client(timeout=60, auth=oauth_provider) as client:
-            if files is not None:
-                resp = client.request(
-                    (cmd.method or "get").upper(),
-                    url,
-                    headers=headers,
-                    data=body,
-                    files=files,
-                )
-            elif cmd.content_type == "multipart/form-data":
-                resp = client.request(
-                    (cmd.method or "get").upper(),
-                    url,
-                    headers=headers,
-                    data=body,
-                )
-            else:
-                resp = client.request(
-                    (cmd.method or "get").upper(),
-                    url,
-                    headers=headers,
-                    json=body,
-                )
-            _handle_http_error(resp)
+        if files is not None:
+            payload = {"data": body, "files": files}
+        elif cmd.content_type == "multipart/form-data":
+            payload = {"data": body}
+        else:
+            payload = {"json": body}
+        resp = _http_request(
+            (cmd.method or "get").upper(), url, timeout=60,
+            oauth_provider=oauth_provider, headers=headers, **payload,
+        )
+        _handle_http_error(resp)
     finally:
         if files:
             for _, file_tuple in files.items():
