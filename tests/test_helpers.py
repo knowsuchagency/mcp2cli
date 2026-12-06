@@ -736,6 +736,55 @@ class TestExtractMCPCommandsRefs:
         )
         assert param.schema["type"] == "object"
 
+    def test_sibling_properties_merge_with_the_definition(self):
+        param = self._param(
+            {
+                "$ref": "#/$defs/Base",
+                "properties": {"extra": {"type": "string"}},
+                "required": ["extra"],
+            },
+            {
+                "Base": {
+                    "type": "object",
+                    "properties": {"id": {"type": "integer"}},
+                    "required": ["id"],
+                }
+            },
+        )
+        assert set(param.schema["properties"]) == {"id", "extra"}
+        assert param.schema["required"] == ["id", "extra"]
+
+    def test_defs_section_is_left_as_is(self):
+        from mcp2cli import _inline_schema_refs
+
+        defs = {
+            "A": {"type": "object", "properties": {"b": {"$ref": "#/$defs/B"}}},
+            "B": {"type": "string"},
+        }
+        schema = {"type": "object", "$defs": defs, "properties": {}}
+        assert _inline_schema_refs(schema)["$defs"] == defs
+
+    def test_repeated_refs_are_resolved_once(self):
+        from mcp2cli import _inline_schema_refs
+
+        # D0 has two fields of type D1, D1 two of type D2, and so on. Expanding
+        # every ref separately would build 2**40 copies of the innermost type.
+        depth = 40
+        defs = {f"D{depth}": {"type": "string"}}
+        for i in range(depth):
+            ref = {"$ref": f"#/$defs/D{i + 1}"}
+            defs[f"D{i}"] = {"type": "object", "properties": {"a": ref, "b": ref}}
+        schema = {
+            "type": "object",
+            "$defs": defs,
+            "properties": {"root": {"$ref": "#/$defs/D0"}},
+        }
+        node = _inline_schema_refs(schema)["properties"]["root"]
+        for _ in range(depth):
+            assert node["properties"]["a"] is node["properties"]["b"]
+            node = node["properties"]["a"]
+        assert node == {"type": "string"}
+
 
 class TestBuildArgparseReservedFlags:
     """A tool property named help/stdin used to raise 'conflicting option

@@ -2108,27 +2108,61 @@ def _inline_schema_refs(schema: dict) -> dict:
 
     Pydantic-based servers (FastMCP, the official Python SDK) put every enum
     and nested model in ``$defs`` and point at it with ``$ref``. Keywords
-    beside a ``$ref``, such as a field's own description, are kept over the
-    referenced definition's (JSON Schema 2020-12). A cycle or a dangling
-    reference is left as it is.
+    beside a ``$ref`` override the definition's, except ``properties`` and
+    ``required``, which are merged so the field keeps the definition's
+    members. A cycle is cut with the ``$ref`` left in place, as is a dangling
+    reference.
+
+    ``$defs`` and ``definitions`` are not walked themselves, and each
+    definition is resolved once and then shared, so definitions that
+    reference each other many times do not blow up the result.
     """
+    resolved_refs: dict[str, dict] = {}
+
+    def resolve(ref, seen):
+        if ref in resolved_refs:
+            return resolved_refs[ref]
+        if ref in seen:
+            return None
+        try:
+            target = _json_pointer_lookup(schema, _json_pointer_tokens(ref[2:]))
+        except LookupError:
+            return None
+        if not isinstance(target, dict):
+            return None
+        resolved_refs[ref] = walk(target, seen | {ref})
+        return resolved_refs[ref]
 
     def walk(node, seen):
         if isinstance(node, list):
             return [walk(item, seen) for item in node]
         if not isinstance(node, dict):
             return node
+        out = {
+            k: v if k in ("$defs", "definitions") else walk(v, seen)
+            for k, v in node.items()
+            if k != "$ref"
+        }
         ref = node.get("$ref")
-        if isinstance(ref, str) and ref.startswith("#/") and ref not in seen:
-            try:
-                target = _json_pointer_lookup(schema, _json_pointer_tokens(ref[2:]))
-            except LookupError:
-                target = None
-            if isinstance(target, dict):
-                siblings = {k: v for k, v in node.items() if k != "$ref"}
-                resolved = walk(copy.deepcopy(target), seen | {ref})
-                return {**resolved, **walk(siblings, seen)}
-        return {k: walk(v, seen) for k, v in node.items()}
+        if ref is None:
+            return out
+        if not (isinstance(ref, str) and ref.startswith("#/")):
+            return {**out, "$ref": ref}
+        resolved = resolve(ref, seen)
+        if resolved is None:
+            return {**out, "$ref": ref}
+        if not out:
+            return resolved
+        merged = {**resolved, **out}
+        if isinstance(resolved.get("properties"), dict) and isinstance(
+            out.get("properties"), dict
+        ):
+            merged["properties"] = {**resolved["properties"], **out["properties"]}
+        if isinstance(resolved.get("required"), list) and isinstance(
+            out.get("required"), list
+        ):
+            merged["required"] = list(dict.fromkeys(resolved["required"] + out["required"]))
+        return merged
 
     return walk(schema, frozenset())
 
