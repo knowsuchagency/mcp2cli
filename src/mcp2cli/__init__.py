@@ -497,14 +497,13 @@ def _toon_encode(json_str: str) -> str | None:
     try:
         result = subprocess.run(
             cmd,
-            input=json_str,
+            input=json_str.encode("utf-8"),
             capture_output=True,
-            text=True,
             timeout=10,
         )
         if result.returncode == 0:
-            return result.stdout
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+            return result.stdout.decode("utf-8")
+    except (subprocess.TimeoutExpired, FileNotFoundError, UnicodeError):
         pass
     return None
 
@@ -1808,7 +1807,15 @@ def load_openapi_spec(
             resp.raise_for_status()
             raw = resp.text
     else:
-        raw = Path(source).read_text()
+        try:
+            raw = Path(source).read_text(encoding="utf-8-sig")
+        except UnicodeDecodeError:
+            print(
+                f"Error: spec file {source!r} is not valid UTF-8. "
+                "Re-save it as UTF-8 and try again.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
 
     # Parse JSON or YAML
     try:

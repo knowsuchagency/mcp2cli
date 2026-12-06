@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import shutil
+import subprocess
 import sys
 
 import pytest
@@ -302,6 +303,87 @@ class TestApplyHead:
         assert _apply_head([1, 2], 10) == [1, 2]
 
 
+def _require_toon_cli(cli):
+    if cli is None:
+        pytest.skip("Install @toon-format/cli to run encoder integration tests")
+    try:
+        probe = subprocess.run(
+            cli, input=b'{"probe":"ok"}', capture_output=True, timeout=10,
+        )
+    except FileNotFoundError:
+        pytest.skip("Install a runnable TOON CLI to run encoder integration tests")
+    except subprocess.TimeoutExpired:
+        pytest.fail("TOON encoding probe exceeded 10 seconds")
+    if probe.returncode != 0:
+        diagnostic = probe.stderr.decode("utf-8", errors="replace")
+        if cli[:3] == ("npx", "--no", "@toon-format/cli") and (
+            "canceled due to missing packages" in diagnostic
+            or "ENOTCACHED" in diagnostic
+        ):
+            pytest.skip("Install @toon-format/cli locally to enable npx integration tests")
+        pytest.fail(f"TOON encoding probe exited {probe.returncode}: {diagnostic}")
+    try:
+        output = probe.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        pytest.fail("TOON encoding probe must produce UTF-8 output")
+    assert output.strip() == "probe: ok"
+    return cli
+
+
+@pytest.fixture(scope="module")
+def installed_toon_cli():
+    return _require_toon_cli(_find_toon_cli())
+
+
+class TestToonProbe:
+    @pytest.mark.parametrize("cli", [("toon",), ("npx", "--no", "@toon-format/cli")])
+    def test_probes_encoding_with_selected_command(self, monkeypatch, cli):
+        def run(command, **kwargs):
+            if "--version" in command:
+                return subprocess.CompletedProcess(command, 1, b"", b"unsupported option")
+            assert command == cli
+            assert kwargs == {"input": b'{"probe":"ok"}', "capture_output": True, "timeout": 10}
+            return subprocess.CompletedProcess(command, 0, b"probe: ok\n", b"")
+
+        monkeypatch.setattr(subprocess, "run", run)
+        assert _require_toon_cli(cli) == cli
+
+    def test_missing_command_skips(self):
+        with pytest.raises(pytest.skip.Exception):
+            _require_toon_cli(None)
+
+    @pytest.mark.parametrize("error, outcome", [
+        (FileNotFoundError(), pytest.skip.Exception),
+        (subprocess.TimeoutExpired("toon", 10), pytest.fail.Exception),
+    ])
+    def test_process_errors(self, monkeypatch, error, outcome):
+        def run(*args, **kwargs):
+            raise error
+
+        monkeypatch.setattr(subprocess, "run", run)
+        with pytest.raises(outcome):
+            _require_toon_cli(("toon",))
+
+    def test_missing_npx_package_skips(self, monkeypatch):
+        monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(
+            a[0], 1, b"", b'npm error npx canceled due to missing packages and no YES option',
+        ))
+        with pytest.raises(pytest.skip.Exception):
+            _require_toon_cli(("npx", "--no", "@toon-format/cli"))
+
+    @pytest.mark.parametrize("cli", [("toon",), ("npx", "--no", "@toon-format/cli")])
+    @pytest.mark.parametrize("code, stdout, stderr", [
+        (1, b"", b"encoder failed"),
+        (0, b"\xff", b""),
+    ])
+    def test_encoder_errors_fail(self, monkeypatch, cli, code, stdout, stderr):
+        monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(
+            a[0], code, stdout, stderr,
+        ))
+        with pytest.raises(pytest.fail.Exception):
+            _require_toon_cli(cli)
+
+
 class TestToonEncode:
     def test_find_toon_cli_prefers_installed_binary(self, monkeypatch):
         """A real `toon` on PATH is used directly, without involving npx."""
@@ -325,12 +407,8 @@ class TestToonEncode:
         monkeypatch.setattr(shutil, "which", lambda cmd: None)
         assert _find_toon_cli() is None
 
-    def test_toon_encode_uniform_array(self):
+    def test_toon_encode_uniform_array(self, installed_toon_cli):
         """TOON CLI encodes a uniform array into tabular format."""
-        cli = _find_toon_cli()
-        if cli is None:
-            import pytest
-            pytest.skip("TOON CLI not available")
         data = json.dumps([
             {"name": "Alice", "age": 30},
             {"name": "Bob", "age": 25},
@@ -342,17 +420,46 @@ class TestToonEncode:
         # Should NOT look like JSON (TOON uses {fields} in headers, so check for JSON-specific patterns)
         assert '"name"' not in result
 
-    def test_toon_encode_single_object(self):
+    def test_toon_encode_single_object(self, installed_toon_cli):
         """TOON CLI encodes a single object in YAML-like format."""
-        cli = _find_toon_cli()
-        if cli is None:
-            import pytest
-            pytest.skip("TOON CLI not available")
         data = json.dumps({"status": "ok", "count": 42})
         result = _toon_encode(data)
         assert result is not None
         assert "ok" in result
         assert "42" in result
+
+    def test_toon_encode_decodes_utf8_output(self, monkeypatch):
+        """Decode UTF-8 independently of the console code page."""
+        monkeypatch.setattr(
+            "mcp2cli._find_toon_cli",
+            lambda: (
+                sys.executable,
+                "-c",
+                "import sys; sys.stdout.buffer.write(b'\\xe2\\x80\\x94')",
+            ),
+        )
+        assert _toon_encode("{}") == "—"
+
+    @pytest.mark.parametrize("stream", ["stdout", "stderr"])
+    def test_toon_invalid_utf8_does_not_raise(self, monkeypatch, stream):
+        monkeypatch.setattr(
+            "mcp2cli._find_toon_cli",
+            lambda: (
+                sys.executable, "-c",
+                f"import sys; sys.{stream}.buffer.write(bytes([255]))",
+            ),
+        )
+        result = _toon_encode("{}")
+        assert result == (None if stream == "stdout" else "")
+
+    def test_toon_input_is_utf8(self, monkeypatch):
+        monkeypatch.setattr(
+            "mcp2cli._find_toon_cli",
+            lambda: (sys.executable, "-c",
+                     "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"),
+        )
+        data = json.dumps({"name": "测试 — café"}, ensure_ascii=False)
+        assert _toon_encode(data) == data
 
 
 class TestCaching:
