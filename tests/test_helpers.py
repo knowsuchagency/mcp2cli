@@ -661,6 +661,131 @@ class TestExtractMCPCommands:
             assert p.python_type("abc") == "abc"
 
 
+class TestExtractMCPCommandsRefs:
+    """Pydantic-based servers (FastMCP, the official SDK) put enums and nested
+    models in $defs and reference them with $ref."""
+
+    def _param(self, prop, defs):
+        tools = [
+            {
+                "name": "t",
+                "inputSchema": {
+                    "type": "object",
+                    "$defs": defs,
+                    "properties": {"p": prop},
+                },
+            }
+        ]
+        [cmd] = extract_mcp_commands(tools)
+        [param] = cmd.params
+        return param
+
+    def test_int_enum_ref_keeps_type_and_choices(self):
+        param = self._param(
+            {"$ref": "#/$defs/Priority"},
+            {"Priority": {"enum": [1, 2, 3], "title": "Priority", "type": "integer"}},
+        )
+        assert param.python_type is int
+        assert param.choices == [1, 2, 3]
+        assert coerce_value(param.python_type("2"), param.schema) == 2
+
+    def test_ref_keeps_sibling_description(self):
+        param = self._param(
+            {"$ref": "#/$defs/Color", "description": "Paint color"},
+            {"Color": {"enum": ["red", "blue"], "type": "string"}},
+        )
+        assert param.choices == ["red", "blue"]
+        assert param.description == "Paint color"
+
+    def test_optional_enum_ref(self):
+        param = self._param(
+            {"anyOf": [{"$ref": "#/$defs/Color"}, {"type": "null"}], "default": None},
+            {"Color": {"enum": ["red", "blue"], "type": "string"}},
+        )
+        assert param.python_type is str
+        assert param.choices == ["red", "blue"]
+
+    def test_nested_model_ref_is_a_json_object(self):
+        param = self._param(
+            {"$ref": "#/$defs/Address"},
+            {"Address": {"type": "object", "properties": {"city": {"type": "string"}}}},
+        )
+        assert param.description.endswith("(JSON object)")
+        assert coerce_value('{"city": "Oslo"}', param.schema) == {"city": "Oslo"}
+
+    def test_array_of_int_enum_refs(self):
+        param = self._param(
+            {"type": "array", "items": {"$ref": "#/$defs/Priority"}},
+            {"Priority": {"enum": [1, 2, 3], "type": "integer"}},
+        )
+        assert coerce_value("1,3", param.schema) == [1, 3]
+
+    def test_dangling_ref_is_left_alone(self):
+        param = self._param({"$ref": "#/$defs/Missing", "description": "d"}, {})
+        assert param.schema == {"$ref": "#/$defs/Missing", "description": "d"}
+
+    def test_self_referencing_model_does_not_loop(self):
+        param = self._param(
+            {"$ref": "#/$defs/Node"},
+            {
+                "Node": {
+                    "type": "object",
+                    "properties": {"child": {"$ref": "#/$defs/Node"}},
+                }
+            },
+        )
+        assert param.schema["type"] == "object"
+
+    def test_sibling_properties_merge_with_the_definition(self):
+        param = self._param(
+            {
+                "$ref": "#/$defs/Base",
+                "properties": {"extra": {"type": "string"}},
+                "required": ["extra"],
+            },
+            {
+                "Base": {
+                    "type": "object",
+                    "properties": {"id": {"type": "integer"}},
+                    "required": ["id"],
+                }
+            },
+        )
+        assert set(param.schema["properties"]) == {"id", "extra"}
+        assert param.schema["required"] == ["id", "extra"]
+
+    def test_defs_section_is_left_as_is(self):
+        from mcp2cli import _inline_schema_refs
+
+        defs = {
+            "A": {"type": "object", "properties": {"b": {"$ref": "#/$defs/B"}}},
+            "B": {"type": "string"},
+        }
+        schema = {"type": "object", "$defs": defs, "properties": {}}
+        assert _inline_schema_refs(schema)["$defs"] == defs
+
+    def test_repeated_refs_are_resolved_once(self):
+        from mcp2cli import _inline_schema_refs
+
+        # D0 has two fields of type D1, D1 two of type D2, and so on. Expanding
+        # every ref separately would build 2**40 copies of the innermost type.
+        depth = 40
+        defs = {f"D{depth}": {"type": "string"}}
+        for i in range(depth):
+            ref = {"$ref": f"#/$defs/D{i + 1}"}
+            defs[f"D{i}"] = {"type": "object", "properties": {"a": ref, "b": ref}}
+        schema = {
+            "type": "object",
+            "$defs": defs,
+            "properties": {"root": {"$ref": "#/$defs/D0"}},
+        }
+        node = _inline_schema_refs(schema)["properties"]["root"]
+        for _ in range(depth):
+            assert node["properties"]["a"] is node["properties"]["b"]
+            node = node["properties"]["a"]
+        assert node == {"type": "string"}
+
+
 class TestBuildArgparseReservedFlags:
     """A tool property named help/stdin used to raise 'conflicting option
     string' during parser build, killing every command on that server."""
