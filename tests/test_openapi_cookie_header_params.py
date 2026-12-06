@@ -46,6 +46,31 @@ PARAMETERS = [
         "in": "header",
         "schema": {"type": "array", "items": {"type": "string"}},
     },
+    {"name": "X-Color", "in": "header", "schema": {"type": "object"}},
+    {
+        "name": "X-Color-Exploded",
+        "in": "header",
+        "explode": True,
+        "schema": {"type": "object"},
+    },
+    {
+        "name": "ids",
+        "in": "cookie",
+        "schema": {"type": "array", "items": {"type": "integer"}},
+    },
+    {
+        "name": "joined_ids",
+        "in": "cookie",
+        "explode": False,
+        "schema": {"type": "array", "items": {"type": "integer"}},
+    },
+    {"name": "prefs", "in": "cookie", "schema": {"type": "object"}},
+    {
+        "name": "color",
+        "in": "cookie",
+        "explode": False,
+        "schema": {"type": "object"},
+    },
 ]
 
 
@@ -106,3 +131,30 @@ def test_header_values_use_openapi_simple_style(tmp_path, header_endpoint):
     headers = json.loads(result.stdout)
     assert headers["x-dry-run"] == "true"
     assert headers["x-tags"] == "a,b"
+
+
+def test_object_headers_use_simple_style(tmp_path, header_endpoint):
+    color = '{"R":100,"G":200}'
+    result = _run(
+        tmp_path, header_endpoint,
+        "get-me", "--session-id", "abc",
+        "--x-color", color, "--x-color-exploded", color,
+    )
+    assert result.returncode == 0, result.stderr
+    headers = json.loads(result.stdout)
+    assert headers["x-color"] == "R,100,G,200"
+    assert headers["x-color-exploded"] == "R=100,G=200"
+
+
+def test_array_and_object_cookies_follow_explode(tmp_path, header_endpoint):
+    result = _run(
+        tmp_path, header_endpoint,
+        "get-me", "--session-id", "abc",
+        "--ids", "[3,4]", "--joined-ids", "[3,4,5]",
+        "--prefs", '{"lang":"en","dark":true}', "--color", '{"R":100,"G":200}',
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["cookie"] == (
+        "session_id=abc; ids=3; ids=4; joined_ids=3%2C4%2C5; "
+        "lang=en; dark=true; color=R%2C100%2CG%2C200"
+    )
