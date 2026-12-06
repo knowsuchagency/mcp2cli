@@ -127,7 +127,7 @@ class TestExecuteOpenAPI:
             f"{petstore_server}/api/v1",
             *args,
         ]
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=15)
 
     def test_list_commands(self, petstore_server):
         r = self._run(petstore_server, "--list")
@@ -193,7 +193,7 @@ class TestExecuteOpenAPI:
         r = subprocess.run(
             cmd,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8",
             input='{"name": "Snowball", "tag": "rabbit"}',
             timeout=15,
         )
@@ -218,7 +218,7 @@ class TestExecuteOpenAPI:
         r = subprocess.run(
             cmd,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8",
             input='{"name": "Snowball"}',
             timeout=15,
         )
@@ -242,7 +242,7 @@ class TestExecuteOpenAPI:
         r = subprocess.run(
             cmd,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8",
             input='{"name": "Snowball",',
             timeout=15,
         )
@@ -275,7 +275,7 @@ class TestExecuteOpenAPI:
         r = subprocess.run(
             [sys.executable, "-m", "mcp2cli", "--version"],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8",
             timeout=10,
         )
         assert r.returncode == 0
@@ -285,7 +285,7 @@ class TestExecuteOpenAPI:
         r = subprocess.run(
             [sys.executable, "-m", "mcp2cli"],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8",
             timeout=10,
         )
         assert r.returncode != 0
@@ -295,7 +295,7 @@ class TestExecuteOpenAPI:
         r = subprocess.run(
             [sys.executable, "-m", "mcp2cli", "--spec", "x", "--mcp", "y", "--list"],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8",
             timeout=10,
         )
         assert r.returncode != 0
@@ -921,7 +921,7 @@ class TestStrictBodySchemaOnTheWire:
                 "--tenant-id", "acme", "--region", "eu",
                 "--x-trace", "t-1", "--name", "widget", "--qty", "3",
             ),
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, encoding="utf-8", timeout=15,
         )
         assert r.returncode == 0, r.stderr
         echo = json.loads(r.stdout)
@@ -937,7 +937,7 @@ class TestStrictBodySchemaOnTheWire:
                 "--tenant-id", "acme", "--region", "eu",
                 "--x-trace", "t-2", "--stdin",
             ),
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8",
             input='{"name": "from-stdin"}', timeout=15,
         )
         assert r.returncode == 0, r.stderr
@@ -952,7 +952,7 @@ class TestStrictBodySchemaOnTheWire:
         for flag in ("--no-archived", "--archived"):
             r = subprocess.run(
                 self._cmd(strict_items_server, *base, flag),
-                capture_output=True, text=True, timeout=15,
+                capture_output=True, text=True, encoding="utf-8", timeout=15,
             )
             assert r.returncode == 0, r.stderr
             sent[flag] = json.loads(r.stdout)["query"]

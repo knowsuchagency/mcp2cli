@@ -737,7 +737,8 @@ class TestBuildOAuthProvider:
         """When redirect_uri is given the provider uses it verbatim."""
         from mcp.client.auth.oauth2 import OAuthClientProvider
 
-        custom_uri = "http://localhost:19876/oauth/callback"
+        port = mcp2cli._find_free_port()
+        custom_uri = f"http://127.0.0.1:{port}/oauth/callback"
         provider = mcp2cli.build_oauth_provider(
             "https://example.com/mcp",
             redirect_uri=custom_uri,
@@ -892,12 +893,12 @@ class TestOAuthCLIValidation:
 
     def _run(self, *args) -> subprocess.CompletedProcess:
         cmd = [sys.executable, "-m", "mcp2cli", *args]
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=10)
 
-    def test_client_id_without_secret_accepted(self):
+    def test_client_id_without_secret_accepted(self, mcp_http_server):
         """--oauth-client-id alone is valid (pre-configured client, no DCR)."""
-        r = self._run("--mcp", "https://example.com/mcp", "--oauth-client-id", "my-id", "--list")
-        # Flag combination itself must not produce a validation error
+        r = self._run("--mcp", mcp_http_server, "--oauth-client-id", "my-id", "--list")
+        assert r.returncode == 0, r.stderr
         assert "--oauth-client-secret" not in r.stderr
 
     def test_client_secret_without_id_errors(self):
@@ -937,19 +938,18 @@ class TestOAuthCLIValidation:
         assert "--oauth-flow" in r.stdout
         assert "--oauth-manual-callback" in r.stdout
 
-    def test_env_secret_in_client_id(self):
+    def test_env_secret_in_client_id(self, mcp_http_server):
         """--oauth-client-id env:VAR should resolve from environment."""
         env = {**os.environ, "MCP2CLI_TEST_ID": "resolved-id"}
         cmd = [
             sys.executable, "-m", "mcp2cli",
-            "--mcp", "https://example.com/mcp",
+            "--mcp", mcp_http_server,
             "--oauth-client-id", "env:MCP2CLI_TEST_ID",
             "--oauth-client-secret", "literal-secret",
             "--list",
         ]
-        # Will fail to connect but should not error on secret resolution
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=10, env=env)
-        # Should NOT contain "environment variable" error
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=10, env=env)
+        assert r.returncode == 0, r.stderr
         assert "environment variable" not in r.stderr
 
     def test_env_secret_missing_var_errors(self):
