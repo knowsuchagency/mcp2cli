@@ -911,15 +911,12 @@ class TestOAuthCLIValidation:
         assert r.returncode != 0
         assert "not supported with --mcp-stdio" in r.stderr
 
-    def test_oauth_with_spec_accepted(self):
-        """--oauth with --spec should not error on the flag itself (may fail on connection)."""
-        r = self._run("--spec", "https://example.com/openapi.json", "--oauth", "--list")
-        # Should NOT contain the old MCP-only error
+    def test_oauth_with_spec_accepted(self, petstore_server):
+        r = self._run("--spec", f"{petstore_server}/openapi.json", "--oauth", "--list")
         assert "not supported" not in r.stderr
 
-    def test_oauth_with_graphql_accepted(self):
-        """--oauth with --graphql should not error on the flag itself (may fail on connection)."""
-        r = self._run("--graphql", "https://example.com/graphql", "--oauth", "--list")
+    def test_oauth_with_graphql_accepted(self, graphql_server):
+        r = self._run("--graphql", graphql_server, "--oauth", "--list")
         assert "not supported" not in r.stderr
 
     def test_oauth_with_local_spec_needs_base_url(self):
