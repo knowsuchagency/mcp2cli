@@ -2006,8 +2006,14 @@ def extract_openapi_commands(spec: dict) -> list[CommandDef]:
 
             # Request body — negotiate content type
             rb_content = details.get("requestBody", {}).get("content", {})
-            multipart_schema = rb_content.get("multipart/form-data", {}).get("schema", {})
-            json_schema = rb_content.get("application/json", {}).get("schema", {})
+            # Flatten allOf before choosing, so an allOf-wrapped multipart
+            # schema still shows its (possibly binary) fields.
+            multipart_schema = _flatten_all_of(
+                rb_content.get("multipart/form-data", {}).get("schema", {})
+            )
+            json_schema = _flatten_all_of(
+                rb_content.get("application/json", {}).get("schema", {})
+            )
 
             mp_props = multipart_schema.get("properties", {})
             # Only the exact "application/json" key matched above; fall back to
@@ -2016,9 +2022,12 @@ def extract_openapi_commands(spec: dict) -> list[CommandDef]:
                 (t for t in rb_content if _is_json_media_type(t)), None
             )
             if not json_schema and json_media_type:
-                json_schema = rb_content[json_media_type].get("schema", {})
+                json_schema = _flatten_all_of(
+                rb_content[json_media_type].get("schema", {})
+            )
             has_binary = any(
-                p.get("format") == "binary" for p in mp_props.values()
+                isinstance(p, dict) and _flatten_all_of(p).get("format") == "binary"
+                for p in mp_props.values()
             )
 
             if has_binary:
@@ -2038,12 +2047,12 @@ def extract_openapi_commands(spec: dict) -> list[CommandDef]:
                 rb_schema = {}
                 cmd_content_type = None
 
-            rb_schema = _flatten_all_of(rb_schema)
             required_fields = set(rb_schema.get("required", []))
             properties = rb_schema.get("properties", {})
             # Any declared body can be sent whole with --stdin/--req-json, even
             # one (oneOf, a top-level array) that yields no per-field flags.
-            has_body = bool(properties) or bool(rb_schema)
+            # A GET body is never sent, so it gets no whole-body input.
+            has_body = bool(properties) or (bool(rb_schema) and method != "get")
 
             for prop_name, prop_schema in properties.items():
                 prop_schema = _collapse_nullable(_flatten_all_of(prop_schema))

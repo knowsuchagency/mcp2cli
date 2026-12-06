@@ -174,3 +174,43 @@ def test_all_of_property_keeps_its_type():
     [owner] = cmd.params
     assert owner.description == "Who owns it (JSON object)"
     assert owner.schema["type"] == "object"
+
+
+def _multipart_spec(body_schema):
+    spec = _spec("http://unused", {})
+    content = spec["paths"]["/pets"]["post"]["requestBody"]["content"]
+    content.clear()
+    content["multipart/form-data"] = {"schema": body_schema}
+    spec["components"]["schemas"]["Upload"] = {
+        "type": "object",
+        "required": ["file"],
+        "properties": {"file": {"type": "string", "format": "binary"}},
+    }
+    return spec
+
+
+def test_all_of_multipart_body_gets_file_flags():
+    from mcp2cli import resolve_refs
+
+    body = {
+        "allOf": [
+            {"$ref": "#/components/schemas/Upload"},
+            {"type": "object", "properties": {"caption": {"type": "string"}}},
+        ]
+    }
+    [cmd] = extract_openapi_commands(resolve_refs(_multipart_spec(body)))
+    params = {p.name: p for p in cmd.params}
+    assert set(params) == {"file", "caption"}
+    assert params["file"].location == "file"
+    assert params["file"].required
+    assert params["caption"].location == "body"
+    assert cmd.content_type == "multipart/form-data"
+    assert cmd.has_body
+
+
+def test_get_body_gets_no_whole_body_input():
+    spec = _spec("http://unused", {"type": "array", "items": {"type": "string"}})
+    operation = spec["paths"]["/pets"].pop("post")
+    spec["paths"]["/pets"]["get"] = operation
+    [cmd] = extract_openapi_commands(spec)
+    assert not cmd.has_body
