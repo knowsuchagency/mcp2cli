@@ -56,6 +56,32 @@ class TestLoadSpec:
         params = spec["paths"]["/pets"]["get"]["parameters"]
         assert params[0]["name"] == "limit"
 
+    @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+    @pytest.mark.parametrize("file_format", ["json", "yaml"])
+    def test_non_ascii_utf8_file_is_read_as_utf8(self, tmp_path, encoding, file_format):
+        expected = {
+            "openapi": "3.0.0",
+            "info": {"title": "测试 — café", "version": "1"},
+            "paths": {},
+        }
+        if file_format == "json":
+            raw = json.dumps(expected, ensure_ascii=False)
+        else:
+            import yaml
+
+            raw = yaml.safe_dump(expected, allow_unicode=True)
+        p = tmp_path / f"unicode.{file_format}"
+        p.write_text(raw, encoding=encoding)
+        assert load_openapi_spec(str(p), [], None, 3600, False) == expected
+
+    def test_invalid_utf8_reports_clear_error(self, tmp_path, capsys):
+        p = tmp_path / "invalid.json"
+        p.write_bytes(b'{"paths": {}, "title": "\xff"}')
+        with pytest.raises(SystemExit) as excinfo:
+            load_openapi_spec(str(p), [], None, 3600, False)
+        assert excinfo.value.code == 1
+        assert "not valid UTF-8" in capsys.readouterr().err
+
 
 class TestBuildArgparse:
     def test_subcommands_created(self, petstore_spec):
@@ -127,7 +153,7 @@ class TestExecuteOpenAPI:
             f"{petstore_server}/api/v1",
             *args,
         ]
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=15)
 
     def test_list_commands(self, petstore_server):
         r = self._run(petstore_server, "--list")
@@ -147,6 +173,13 @@ class TestExecuteOpenAPI:
         assert r.returncode == 0
         data = json.loads(r.stdout)
         assert len(data) == 1
+
+    def test_head_limits_list_output(self, petstore_server):
+        full = json.loads(self._run(petstore_server, "list-pets").stdout)
+        assert len(full) > 1
+        r = self._run(petstore_server, "--head", "1", "list-pets")
+        assert r.returncode == 0, r.stderr
+        assert json.loads(r.stdout) == full[:1]
 
     def test_list_pets_by_status(self, petstore_server):
         r = self._run(petstore_server, "list-pets", "--status", "sold")
@@ -186,7 +219,7 @@ class TestExecuteOpenAPI:
         r = subprocess.run(
             cmd,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8",
             input='{"name": "Snowball", "tag": "rabbit"}',
             timeout=15,
         )
@@ -211,7 +244,7 @@ class TestExecuteOpenAPI:
         r = subprocess.run(
             cmd,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8",
             input='{"name": "Snowball"}',
             timeout=15,
         )
@@ -235,7 +268,7 @@ class TestExecuteOpenAPI:
         r = subprocess.run(
             cmd,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8",
             input='{"name": "Snowball",',
             timeout=15,
         )
@@ -268,7 +301,7 @@ class TestExecuteOpenAPI:
         r = subprocess.run(
             [sys.executable, "-m", "mcp2cli", "--version"],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8",
             timeout=10,
         )
         assert r.returncode == 0
@@ -278,7 +311,7 @@ class TestExecuteOpenAPI:
         r = subprocess.run(
             [sys.executable, "-m", "mcp2cli"],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8",
             timeout=10,
         )
         assert r.returncode != 0
@@ -288,7 +321,7 @@ class TestExecuteOpenAPI:
         r = subprocess.run(
             [sys.executable, "-m", "mcp2cli", "--spec", "x", "--mcp", "y", "--list"],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8",
             timeout=10,
         )
         assert r.returncode != 0
@@ -914,7 +947,7 @@ class TestStrictBodySchemaOnTheWire:
                 "--tenant-id", "acme", "--region", "eu",
                 "--x-trace", "t-1", "--name", "widget", "--qty", "3",
             ),
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, encoding="utf-8", timeout=15,
         )
         assert r.returncode == 0, r.stderr
         echo = json.loads(r.stdout)
@@ -930,7 +963,7 @@ class TestStrictBodySchemaOnTheWire:
                 "--tenant-id", "acme", "--region", "eu",
                 "--x-trace", "t-2", "--stdin",
             ),
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8",
             input='{"name": "from-stdin"}', timeout=15,
         )
         assert r.returncode == 0, r.stderr
@@ -945,7 +978,7 @@ class TestStrictBodySchemaOnTheWire:
         for flag in ("--no-archived", "--archived"):
             r = subprocess.run(
                 self._cmd(strict_items_server, *base, flag),
-                capture_output=True, text=True, timeout=15,
+                capture_output=True, text=True, encoding="utf-8", timeout=15,
             )
             assert r.returncode == 0, r.stderr
             sent[flag] = json.loads(r.stdout)["query"]
@@ -953,3 +986,112 @@ class TestStrictBodySchemaOnTheWire:
             "--no-archived": {"archived": "false"},
             "--archived": {"archived": "true"},
         }
+
+
+def _run_form_command(tmp_path, media, args):
+    class Echo(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"] or 0)).decode()
+            payload = json.dumps({"type": self.headers["Content-Type"], "body": body}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Echo)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        spec = {
+            "openapi": "3.0.0",
+            "info": {"title": "form", "version": "1"},
+            "servers": [{"url": f"http://127.0.0.1:{server.server_port}"}],
+            "paths": {
+                "/messages": {
+                    "post": {
+                        "operationId": "createMessage",
+                        "requestBody": {
+                            "content": {"application/x-www-form-urlencoded": media}
+                        },
+                        "responses": {"200": {"description": "ok"}},
+                    }
+                }
+            },
+        }
+        spec_path = tmp_path / "openapi.json"
+        spec_path.write_text(json.dumps(spec))
+        return subprocess.run(
+            [sys.executable, "-m", "mcp2cli", "--spec", str(spec_path), "--json",
+             "create-message", *args],
+            capture_output=True, text=True, timeout=15,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_form_urlencoded_body_is_sent_as_form(tmp_path):
+    media = {
+        "schema": {
+            "type": "object",
+            "required": ["To"],
+            "properties": {"To": {"type": "string"}, "Body": {"type": "string"}},
+        }
+    }
+    result = _run_form_command(
+        tmp_path, media, ["--to", "+15550100", "--body", "hi there"]
+    )
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)
+    assert data["type"] == "application/x-www-form-urlencoded"
+    assert data["body"] == "To=%2B15550100&Body=hi+there"
+
+
+def test_form_urlencoded_body_follows_encoding_styles(tmp_path):
+    media = {
+        "schema": {
+            "type": "object",
+            "properties": {
+                "metadata": {"type": "object"},
+                "line_items": {"type": "array", "items": {"type": "object"}},
+                "tags": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+        "encoding": {
+            "metadata": {"style": "deepObject", "explode": True},
+            "line_items": {"style": "deepObject", "explode": True},
+        },
+    }
+    result = _run_form_command(
+        tmp_path,
+        media,
+        [
+            "--metadata", '{"order": "7"}',
+            "--line-items", '[{"price": "p_1", "quantity": 2}]',
+            "--tags", '["a", "b"]',
+        ],
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["body"] == (
+        "metadata%5Border%5D=7"
+        "&line_items%5B0%5D%5Bprice%5D=p_1&line_items%5B0%5D%5Bquantity%5D=2"
+        "&tags=a&tags=b"
+    )
+
+
+def test_form_urlencoded_body_without_properties_takes_req_json(tmp_path):
+    media = {"schema": {"type": "object", "additionalProperties": True}}
+    result = _run_form_command(tmp_path, media, ["--req-json", '{"grant_type": "x"}'])
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["body"] == "grant_type=x"
+
+
+def test_form_urlencoded_body_rejects_a_json_list(tmp_path):
+    media = {"schema": {"type": "object", "properties": {"To": {"type": "string"}}}}
+    result = _run_form_command(tmp_path, media, ["--req-json", '[{"To": "x"}]'])
+    assert result.returncode == 1
+    assert "Traceback" not in result.stderr
+    assert "takes a form body" in result.stderr
