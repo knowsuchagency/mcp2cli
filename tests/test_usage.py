@@ -49,6 +49,14 @@ class TestLoadSaveUsage:
         tmp_usage_file.write_text("{bad json")
         assert _load_usage() == {}
 
+    def test_load_invalid_utf8(self, tmp_usage_file):
+        tmp_usage_file.write_bytes(b'{"tool": "\xff"}')
+        assert _load_usage() == {}
+
+    def test_serialization_errors_propagate(self):
+        with pytest.raises(TypeError):
+            _save_usage({"tool": object()})
+
 
 # ---------------------------------------------------------------------------
 # record_usage
@@ -56,6 +64,25 @@ class TestLoadSaveUsage:
 
 
 class TestRecordUsage:
+    def test_unavailable_cache_directory_does_not_fail_the_command(
+        self, tmp_path, monkeypatch
+    ):
+        blocked = tmp_path / "cache"
+        blocked.write_text("occupied")
+        monkeypatch.setattr("mcp2cli.CACHE_DIR", blocked)
+        monkeypatch.setattr("mcp2cli.USAGE_FILE", blocked / "usage.json")
+
+        record_usage("src1", "tool-a")
+        assert blocked.read_text() == "occupied"
+
+    def test_failed_replace_preserves_previous_counts(self, tmp_usage_file):
+        record_usage("src1", "tool-a")
+        with mock.patch.object(os, "replace", side_effect=OSError("disk full")):
+            record_usage("src1", "tool-a")
+
+        assert _load_usage()["src1"]["tool-a"]["count"] == 1
+        assert list(tmp_usage_file.parent.glob("usage.json*")) == [tmp_usage_file]
+
     def test_first_call(self, tmp_usage_file):
         record_usage("src1", "tool-a")
         usage = _load_usage()
