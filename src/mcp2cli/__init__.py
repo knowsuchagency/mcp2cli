@@ -1550,6 +1550,12 @@ def build_oauth_provider(
             storage = self.context.storage
             if isinstance(storage, FileTokenStorage):
                 storage.set_discovery(self.context)
+                # Save the client with the tokens it was issued to. A second
+                # login that found our callback port busy drops client.json
+                # (issue #54 recovery); without it these tokens could never
+                # be refreshed.
+                if self.context.client_info is not None:
+                    storage.write_client_info(self.context.client_info)
 
         @staticmethod
         async def _refresh_failure_is_definitive(response) -> bool:

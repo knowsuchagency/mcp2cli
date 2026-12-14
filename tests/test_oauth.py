@@ -1884,6 +1884,34 @@ class TestLazyCallbackListener:
         expected = client_id or "cached-dcr-id"
         assert json.loads(storage._client_path.read_text())["client_id"] == expected
 
+    def test_login_restores_registration_dropped_by_a_concurrent_login(
+        self, tmp_path, monkeypatch
+    ):
+        """Login A holds the port; login B finds it busy and drops
+        client.json. When A finishes, its tokens must still be refreshable,
+        so A saves its client again alongside them."""
+        import anyio
+
+        monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
+        storage = mcp2cli.FileTokenStorage(self.URL)
+        _seed_dcr_client(storage, "http://127.0.0.1:19890/callback")
+        provider = mcp2cli.build_oauth_provider(self.URL)
+
+        async def _login():
+            await provider._initialize()
+            storage.clear_client_info()  # what the concurrent login does
+            await provider._handle_token_response(
+                _token_endpoint_response(
+                    200,
+                    b'{"access_token":"a","token_type":"Bearer",'
+                    b'"refresh_token":"r","expires_in":300}',
+                )
+            )
+
+        anyio.run(_login)
+        assert storage._tokens_path.exists()
+        assert json.loads(storage._client_path.read_text())["client_id"] == "cached-dcr-id"
+
 
 class TestCallbackServerBindOptions:
     """The callback listener's bind options, checked for both platforms anywhere.
