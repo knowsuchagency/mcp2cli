@@ -80,8 +80,10 @@ mcp2cli --graphql https://api.example.com/graphql --oauth --oauth-scope "read wr
 mcp2cli --spec ./openapi.json --base-url https://api.example.com --oauth --list
 ```
 
-Tokens are persisted in `~/.cache/mcp2cli/oauth/` so subsequent calls reuse existing tokens
-and refresh automatically when they expire.
+Tokens are cached in `~/.cache/mcp2cli/oauth/` and refresh automatically when they expire.
+Each server URL, client ID and grant type has a separate cache. Dynamic registration has
+its own entry. Older caches keyed only by URL cannot reliably identify the client that
+received a token, so you may need to sign in once after upgrading.
 
 #### Headless hosts — no browser on the machine running mcp2cli
 
