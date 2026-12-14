@@ -497,14 +497,13 @@ def _toon_encode(json_str: str) -> str | None:
     try:
         result = subprocess.run(
             cmd,
-            input=json_str,
+            input=json_str.encode("utf-8"),
             capture_output=True,
-            text=True,
             timeout=10,
         )
         if result.returncode == 0:
-            return result.stdout
-    except (subprocess.TimeoutExpired, FileNotFoundError):
+            return result.stdout.decode("utf-8")
+    except (subprocess.TimeoutExpired, FileNotFoundError, UnicodeError):
         pass
     return None
 
@@ -604,8 +603,9 @@ async def _streamable_streams(url: str, headers=None, auth=None):
             yield streams[0], streams[1]
 
 
-async def _list_tools_page(session, cursor: str | None):
-    """Request one page of ``tools/list``.
+async def _list_page(session, method: str, cursor: str | None):
+    """Request one page of a paginated ``*/list`` call (``method`` is the
+    session method name, e.g. ``list_tools``).
 
     Both majors accept ``params``; v1's ``cursor=`` shorthand is deprecated
     there and gone in v2, so this is the one spelling that works on both.
@@ -613,7 +613,7 @@ async def _list_tools_page(session, cursor: str | None):
     from mcp.types import PaginatedRequestParams
 
     params = PaginatedRequestParams(cursor=cursor) if cursor else None
-    return await session.list_tools(params=params)
+    return await getattr(session, method)(params=params)
 
 
 def _authorization_code_result(code: str, state: str | None, iss: str | None = None):
@@ -803,11 +803,26 @@ def _build_http_headers(auth_headers: list[tuple[str, str]], multipart: bool = F
     return headers
 
 
+def _http_request(method: str, url, *, timeout: float, oauth_provider=None, **kwargs):
+    if oauth_provider is None:
+        with httpx.Client(timeout=timeout) as client:
+            return client.request(method, str(url), **kwargs)
+
+    async def request():
+        # The SDK factory selects the HTTP client matching its async OAuth provider.
+        from mcp.shared._httpx_utils import create_mcp_http_client
+
+        async with create_mcp_http_client(auth=oauth_provider) as client:
+            return await client.request(
+                method, str(url), timeout=timeout, follow_redirects=False, **kwargs,
+            )
+
+    return anyio.run(request)
+
+
 def _handle_http_error(resp) -> None:
     """Print error and exit(1) on non-2xx HTTP response."""
-    try:
-        resp.raise_for_status()
-    except httpx.HTTPStatusError:
+    if not 200 <= resp.status_code < 300:
         print(f"Error {resp.status_code}: {resp.text}", file=sys.stderr)
         sys.exit(1)
 
@@ -1803,12 +1818,21 @@ def load_openapi_spec(
                 return cached
 
         headers = dict(auth_headers)
-        with httpx.Client(timeout=30, auth=oauth_provider) as client:
-            resp = client.get(source, headers=headers)
-            resp.raise_for_status()
-            raw = resp.text
+        resp = _http_request(
+            "GET", source, timeout=30, oauth_provider=oauth_provider, headers=headers,
+        )
+        resp.raise_for_status()
+        raw = resp.text
     else:
-        raw = Path(source).read_text()
+        try:
+            raw = Path(source).read_text(encoding="utf-8-sig")
+        except UnicodeDecodeError:
+            print(
+                f"Error: spec file {source!r} is not valid UTF-8. "
+                "Re-save it as UTF-8 and try again.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
 
     # Parse JSON or YAML
     try:
@@ -1916,6 +1940,38 @@ def _unique_openapi_name(
         suffix += 1
 
 
+def _flatten_all_of(schema):
+    """Merge an ``allOf`` composition into a single object schema.
+
+    ``allOf: [{$ref: Base}, {properties: ...}]`` is how generators spell
+    inheritance. ``$ref``s are already resolved by the time this runs, so the
+    branches' ``properties`` are combined and their ``required`` lists
+    unioned; the schema's own keys are applied last. Anything that is not an
+    ``allOf`` passes through unchanged.
+    """
+    if not isinstance(schema, dict) or not isinstance(schema.get("allOf"), list):
+        return schema
+    merged: dict = {}
+    properties: dict = {}
+    required: list = []
+    branches = [_flatten_all_of(b) for b in schema["allOf"] if isinstance(b, dict)]
+    own = {k: v for k, v in schema.items() if k != "allOf"}
+    for part in (*branches, own):
+        for key, value in part.items():
+            if key == "properties" and isinstance(value, dict):
+                properties.update(value)
+            elif key == "required" and isinstance(value, list):
+                required.extend(r for r in value if r not in required)
+            else:
+                merged[key] = value
+    if properties:
+        merged["properties"] = properties
+        merged.setdefault("type", "object")
+    if required:
+        merged["required"] = required
+    return merged
+
+
 def extract_openapi_commands(spec: dict) -> list[CommandDef]:
     commands: list[CommandDef] = []
     natural_names = _openapi_natural_names(spec)
@@ -1964,9 +2020,11 @@ def extract_openapi_commands(spec: dict) -> list[CommandDef]:
                     location=param.get("in", "query"),
                     schema=schema,
                     style=param.get("style"),
+                    # form (the default style for query and cookie) explodes
+                    # by default; simple (path and header) does not.
                     explode=param.get(
                         "explode",
-                        param.get("in", "query") == "query"
+                        param.get("in", "query") in ("query", "cookie")
                         and param.get("style", "form") == "form",
                     ),
                 )
@@ -1974,8 +2032,14 @@ def extract_openapi_commands(spec: dict) -> list[CommandDef]:
 
             # Request body — negotiate content type
             rb_content = details.get("requestBody", {}).get("content", {})
-            multipart_schema = rb_content.get("multipart/form-data", {}).get("schema", {})
-            json_schema = rb_content.get("application/json", {}).get("schema", {})
+            # Flatten allOf before choosing, so an allOf-wrapped multipart
+            # schema still shows its (possibly binary) fields.
+            multipart_schema = _flatten_all_of(
+                rb_content.get("multipart/form-data", {}).get("schema", {})
+            )
+            json_schema = _flatten_all_of(
+                rb_content.get("application/json", {}).get("schema", {})
+            )
 
             mp_props = multipart_schema.get("properties", {})
             # Only the exact "application/json" key matched above; fall back to
@@ -1984,9 +2048,12 @@ def extract_openapi_commands(spec: dict) -> list[CommandDef]:
                 (t for t in rb_content if _is_json_media_type(t)), None
             )
             if not json_schema and json_media_type:
-                json_schema = rb_content[json_media_type].get("schema", {})
+                json_schema = _flatten_all_of(
+                rb_content[json_media_type].get("schema", {})
+            )
             has_binary = any(
-                p.get("format") == "binary" for p in mp_props.values()
+                isinstance(p, dict) and _flatten_all_of(p).get("format") == "binary"
+                for p in mp_props.values()
             )
 
             if has_binary:
@@ -2008,10 +2075,13 @@ def extract_openapi_commands(spec: dict) -> list[CommandDef]:
 
             required_fields = set(rb_schema.get("required", []))
             properties = rb_schema.get("properties", {})
-            has_body = bool(properties)
+            # Any declared body can be sent whole with --stdin/--req-json, even
+            # one (oneOf, a top-level array) that yields no per-field flags.
+            # A GET body is never sent, so it gets no whole-body input.
+            has_body = bool(properties) or (bool(rb_schema) and method != "get")
 
             for prop_name, prop_schema in properties.items():
-                prop_schema = _collapse_nullable(prop_schema)
+                prop_schema = _collapse_nullable(_flatten_all_of(prop_schema))
                 is_binary = (
                     cmd_content_type == "multipart/form-data"
                     and prop_schema.get("format") == "binary"
@@ -2103,6 +2173,70 @@ def print_tool_schema(tools: list[dict], query: str, pretty: bool = False) -> No
 # ---------------------------------------------------------------------------
 
 
+def _inline_schema_refs(schema: dict) -> dict:
+    """Inline the local ``#/...`` $refs of one tool's inputSchema.
+
+    Pydantic-based servers (FastMCP, the official Python SDK) put every enum
+    and nested model in ``$defs`` and point at it with ``$ref``. Keywords
+    beside a ``$ref`` override the definition's, except ``properties`` and
+    ``required``, which are merged so the field keeps the definition's
+    members. A cycle is cut with the ``$ref`` left in place, as is a dangling
+    reference.
+
+    ``$defs`` and ``definitions`` are not walked themselves, and each
+    definition is resolved once and then shared, so definitions that
+    reference each other many times do not blow up the result.
+    """
+    resolved_refs: dict[str, dict] = {}
+
+    def resolve(ref, seen):
+        if ref in resolved_refs:
+            return resolved_refs[ref]
+        if ref in seen:
+            return None
+        try:
+            target = _json_pointer_lookup(schema, _json_pointer_tokens(ref[2:]))
+        except LookupError:
+            return None
+        if not isinstance(target, dict):
+            return None
+        resolved_refs[ref] = walk(target, seen | {ref})
+        return resolved_refs[ref]
+
+    def walk(node, seen):
+        if isinstance(node, list):
+            return [walk(item, seen) for item in node]
+        if not isinstance(node, dict):
+            return node
+        out = {
+            k: v if k in ("$defs", "definitions") else walk(v, seen)
+            for k, v in node.items()
+            if k != "$ref"
+        }
+        ref = node.get("$ref")
+        if ref is None:
+            return out
+        if not (isinstance(ref, str) and ref.startswith("#/")):
+            return {**out, "$ref": ref}
+        resolved = resolve(ref, seen)
+        if resolved is None:
+            return {**out, "$ref": ref}
+        if not out:
+            return resolved
+        merged = {**resolved, **out}
+        if isinstance(resolved.get("properties"), dict) and isinstance(
+            out.get("properties"), dict
+        ):
+            merged["properties"] = {**resolved["properties"], **out["properties"]}
+        if isinstance(resolved.get("required"), list) and isinstance(
+            out.get("required"), list
+        ):
+            merged["required"] = list(dict.fromkeys(resolved["required"] + out["required"]))
+        return merged
+
+    return walk(schema, frozenset())
+
+
 def extract_mcp_commands(tools: list[dict]) -> list[CommandDef]:
     commands: list[CommandDef] = []
     base_names = [to_kebab(tool.get("name", "unknown")) for tool in tools]
@@ -2134,7 +2268,7 @@ def extract_mcp_commands(tools: list[dict]) -> list[CommandDef]:
 
     for tool, name in zip(tools, cli_names):
         desc = tool.get("description", "")
-        schema = tool.get("inputSchema", {})
+        schema = _inline_schema_refs(tool.get("inputSchema") or {})
         required_fields = set(schema.get("required", []))
         params: list[ParamDef] = []
 
@@ -2367,14 +2501,12 @@ def load_graphql_schema(
 
     headers = dict(auth_headers)
     headers.setdefault("Content-Type", "application/json")
-    with httpx.Client(timeout=30, auth=oauth_provider) as client:
-        resp = client.post(
-            url,
-            headers=headers,
-            json={"query": GRAPHQL_INTROSPECTION_QUERY},
-        )
-        resp.raise_for_status()
-        result = resp.json()
+    resp = _http_request(
+        "POST", url, timeout=30, oauth_provider=oauth_provider,
+        headers=headers, json={"query": GRAPHQL_INTROSPECTION_QUERY},
+    )
+    resp.raise_for_status()
+    result = resp.json()
 
     if "errors" in result and not result.get("data"):
         msgs = "; ".join(e.get("message", "") for e in result["errors"])
@@ -2666,17 +2798,19 @@ def execute_graphql(
 
     headers = _build_http_headers(auth_headers)
 
-    with httpx.Client(timeout=60, auth=oauth_provider) as client:
-        resp = client.post(
-            url,
-            headers=headers,
-            json={"query": document, "variables": variables or None},
-        )
-        _handle_http_error(resp)
+    resp = _http_request(
+        "POST", url, timeout=60, oauth_provider=oauth_provider,
+        headers=headers, json={"query": document, "variables": variables or None},
+    )
+    _handle_http_error(resp)
 
     result = resp.json()
-    if "errors" in result:
-        if not result.get("data"):
+    if result.get("errors"):
+        data = result.get("data")
+        # The document selects a single root field, so errors alongside a null
+        # value for it (the shape a resolver error produces) mean the call
+        # failed, even though "data" itself is a non-empty object.
+        if not isinstance(data, dict) or data.get(field_name) is None:
             msgs = "; ".join(e.get("message", "") for e in result["errors"])
             print(f"GraphQL error: {msgs}", file=sys.stderr)
             sys.exit(1)
@@ -2684,7 +2818,7 @@ def execute_graphql(
         output_result(result, pretty=pretty, raw=raw, toon=toon, head=head, json_output=json_output)
         return
 
-    data = result.get("data", {})
+    data = result.get("data") or {}
     # Extract the specific field's data
     field_data = data.get(field_name, data)
     output_result(field_data, pretty=pretty, raw=raw, toon=toon, head=head, json_output=json_output)
@@ -3453,6 +3587,55 @@ def _serialize_openapi_path_param(value, param: ParamDef) -> str:
     return serialized
 
 
+# RFC 6265 cookie-octet minus "%": everything else is percent-encoded. That
+# includes ",", so a non-exploded array cookie goes out as id=3%2C4%2C5 rather
+# than the id=3,4,5 shown in the OpenAPI examples, which RFC 6265 does not allow.
+_COOKIE_SAFE = "!#$&'()*+-./:<=>?@[]^_`{|}~"
+
+
+def _style_atom(value) -> str:
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
+def _simple_style_value(value, param: ParamDef) -> str:
+    """Serialize a header or cookie value in OpenAPI's simple style.
+
+    Booleans are lowercase, array items are joined with commas, and an object
+    becomes ``R,100,G,200``, or ``R=100,G=200`` when exploded.
+    """
+    value = coerce_value(value, param.schema)
+    if isinstance(value, dict):
+        pairs = [(_style_atom(k), _style_atom(v)) for k, v in value.items() if v is not None]
+        if param.explode:
+            return ",".join(f"{k}={v}" for k, v in pairs)
+        return ",".join(atom for pair in pairs for atom in pair)
+    if isinstance(value, list):
+        return ",".join(_style_atom(v) for v in value if v is not None)
+    return _style_atom(value)
+
+
+def _openapi_cookie_pairs(value, param: ParamDef) -> list[str]:
+    """Serialize a cookie parameter as ``name=value`` pairs for the Cookie header.
+
+    Non-exploded values are a single pair in simple style. Exploded form (the
+    default for cookies) sends each array item as its own ``name=item`` pair
+    and each object property as its own ``key=value`` pair.
+    """
+    def pair(name, text):
+        return f"{name}={quote(text, safe=_COOKIE_SAFE)}"
+
+    coerced = coerce_value(value, param.schema)
+    if param.explode and isinstance(coerced, list):
+        return [pair(param.original_name, _style_atom(v)) for v in coerced if v is not None]
+    if param.explode and isinstance(coerced, dict):
+        return [
+            pair(quote(str(k), safe=_COOKIE_SAFE), _style_atom(v))
+            for k, v in coerced.items()
+            if v is not None
+        ]
+    return [pair(param.original_name, _simple_style_value(coerced, param))]
+
+
 def _collect_openapi_params(
     cmd: CommandDef,
     args: argparse.Namespace,
@@ -3479,6 +3662,7 @@ def _collect_openapi_params(
     # Query and header values are transport metadata on every verb, so gather
     # them once here -- including when --stdin supplies the body, which used to
     # skip the header pass entirely and silently drop header parameters.
+    cookies: list[str] = []
     for p in cmd.params:
         val = getattr(args, _param_dest(p), None)
         if val is None:
@@ -3486,7 +3670,11 @@ def _collect_openapi_params(
         if p.location == "query":
             query_params[p.original_name] = coerce_value(val, p.schema)
         elif p.location == "header":
-            extra_headers[p.original_name] = str(val)
+            extra_headers[p.original_name] = _simple_style_value(val, p)
+        elif p.location == "cookie":
+            cookies.extend(_openapi_cookie_pairs(val, p))
+    if cookies:
+        extra_headers["Cookie"] = "; ".join(cookies)
 
     if cmd.method != "get":
         body = resolve_json_input(args, cmd, "OpenAPI request body")
@@ -3593,6 +3781,11 @@ def execute_openapi(
     json_output: bool = False,
 ):
     path, query_params, extra_headers, body, files = _collect_openapi_params(cmd, args)
+    if "Cookie" in extra_headers:
+        # Add to, rather than replace, a Cookie given with --auth-header.
+        given = [v for k, v in auth_headers if k.lower() == "cookie"]
+        auth_headers = [(k, v) for k, v in auth_headers if k.lower() != "cookie"]
+        extra_headers["Cookie"] = "; ".join([*given, extra_headers["Cookie"]])
     url = base_url.rstrip("/") + path
     if query_params:
         # Append to, rather than replace, any query string the spec path or
@@ -3613,30 +3806,17 @@ def execute_openapi(
         headers["Content-Type"] = cmd.content_type
 
     try:
-        with httpx.Client(timeout=60, auth=oauth_provider) as client:
-            if files is not None:
-                resp = client.request(
-                    (cmd.method or "get").upper(),
-                    url,
-                    headers=headers,
-                    data=body,
-                    files=files,
-                )
-            elif cmd.content_type == "multipart/form-data":
-                resp = client.request(
-                    (cmd.method or "get").upper(),
-                    url,
-                    headers=headers,
-                    data=body,
-                )
-            else:
-                resp = client.request(
-                    (cmd.method or "get").upper(),
-                    url,
-                    headers=headers,
-                    json=body,
-                )
-            _handle_http_error(resp)
+        if files is not None:
+            payload = {"data": body, "files": files}
+        elif cmd.content_type == "multipart/form-data":
+            payload = {"data": body}
+        else:
+            payload = {"json": body}
+        resp = _http_request(
+            (cmd.method or "get").upper(), url, timeout=60,
+            oauth_provider=oauth_provider, headers=headers, **payload,
+        )
+        _handle_http_error(resp)
     finally:
         if files:
             for _, file_tuple in files.items():
@@ -4136,7 +4316,7 @@ async def _handle_resources(
 ):
     _out = dict(pretty=pretty, raw=raw, toon=toon, head=head, json_output=json_output)
     if action == "list":
-        result = await session.list_resources()
+        resources = await _list_all_resources(session)
         data = [
             {
                 "name": r.name,
@@ -4144,11 +4324,11 @@ async def _handle_resources(
                 "description": r.description or "",
                 "mimeType": _mcp_attr(r, "mimeType") or "",
             }
-            for r in result.resources
+            for r in resources
         ]
         output_result(data, **_out)
     elif action == "templates":
-        result = await session.list_resource_templates()
+        templates = await _list_all_resource_templates(session)
         data = [
             {
                 "name": t.name,
@@ -4156,7 +4336,7 @@ async def _handle_resources(
                 "description": t.description or "",
                 "mimeType": _mcp_attr(t, "mimeType") or "",
             }
-            for t in _mcp_attr(result, "resourceTemplates")
+            for t in templates
         ]
         output_result(data, **_out)
     elif action == "read":
@@ -4250,7 +4430,7 @@ async def _handle_prompts(
 ):
     _out = dict(pretty=pretty, raw=raw, toon=toon, head=head, json_output=json_output)
     if action == "list":
-        result = await session.list_prompts()
+        prompts = await _list_all_prompts(session)
         data = [
             {
                 "name": p.name,
@@ -4264,7 +4444,7 @@ async def _handle_prompts(
                     for a in (p.arguments or [])
                 ],
             }
-            for p in result.prompts
+            for p in prompts
         ]
         output_result(data, **_out)
     elif action == "get":
@@ -4630,20 +4810,37 @@ def _extract_content_parts(content_list, *, attrs=("text", "data")) -> str:
     return "\n".join(parts) if parts else ""
 
 
-async def _list_all_tools(session):
-    """Fetch every tool from an MCP session, following `nextCursor` until
-    exhausted. Per the MCP spec, tools/list is paginated and page size is
+async def _list_all(session, method: str, field: str):
+    """Fetch every item of a paginated MCP list call, following `nextCursor`
+    until exhausted. Per the MCP spec, tools/list, resources/list,
+    resources/templates/list and prompts/list are paginated and page size is
     entirely up to the server, so a single call is not guaranteed to return
-    the full tool set: https://modelcontextprotocol.io/specification/2025-06-18/server/utilities/pagination
+    the full set: https://modelcontextprotocol.io/specification/2025-06-18/server/utilities/pagination
     """
-    tools = []
+    items = []
     cursor = None
     while True:
-        result = await _list_tools_page(session, cursor)
-        tools.extend(result.tools)
+        result = await _list_page(session, method, cursor)
+        items.extend(_mcp_attr(result, field))
         cursor = _mcp_attr(result, "nextCursor")
         if not cursor:
-            return tools
+            return items
+
+
+async def _list_all_tools(session):
+    return await _list_all(session, "list_tools", "tools")
+
+
+async def _list_all_resources(session):
+    return await _list_all(session, "list_resources", "resources")
+
+
+async def _list_all_resource_templates(session):
+    return await _list_all(session, "list_resource_templates", "resourceTemplates")
+
+
+async def _list_all_prompts(session):
+    return await _list_all(session, "list_prompts", "prompts")
 
 
 async def _dispatch_list_tools(session, params):
@@ -4657,7 +4854,7 @@ async def _dispatch_call_tool(session, params):
 
 
 async def _dispatch_list_resources(session, params):
-    result = await session.list_resources()
+    resources = await _list_all_resources(session)
     return [
         {
             "name": r.name,
@@ -4665,7 +4862,7 @@ async def _dispatch_list_resources(session, params):
             "description": r.description or "",
             "mimeType": _mcp_attr(r, "mimeType") or "",
         }
-        for r in result.resources
+        for r in resources
     ]
 
 
@@ -4675,7 +4872,7 @@ async def _dispatch_read_resource(session, params):
 
 
 async def _dispatch_list_resource_templates(session, params):
-    result = await session.list_resource_templates()
+    templates = await _list_all_resource_templates(session)
     return [
         {
             "name": t.name,
@@ -4683,12 +4880,12 @@ async def _dispatch_list_resource_templates(session, params):
             "description": t.description or "",
             "mimeType": _mcp_attr(t, "mimeType") or "",
         }
-        for t in _mcp_attr(result, "resourceTemplates")
+        for t in templates
     ]
 
 
 async def _dispatch_list_prompts(session, params):
-    result = await session.list_prompts()
+    prompts = await _list_all_prompts(session)
     return [
         {
             "name": p.name,
@@ -4698,7 +4895,7 @@ async def _dispatch_list_prompts(session, params):
                 for a in (p.arguments or [])
             ],
         }
-        for p in result.prompts
+        for p in prompts
     ]
 
 
