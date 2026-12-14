@@ -1893,7 +1893,7 @@ def resolve_refs(spec: dict) -> dict:
 
     def _resolve(node, root, seen):
         if isinstance(node, dict):
-            if "$ref" in node:
+            if isinstance(node.get("$ref"), str):
                 ref = node["$ref"]
                 if ref in seen:
                     return node
