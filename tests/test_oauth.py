@@ -154,6 +154,16 @@ def _seed_dcr_client(storage, redirect_uri, client_id="cached-dcr-id"):
     anyio.run(_seed)
 
 
+@pytest.fixture
+def callback_provider(tmp_path, monkeypatch):
+    """Exercise handlers directly with a known URI, bypassing SDK registration."""
+    monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
+    return mcp2cli.build_oauth_provider(
+        "https://example.com/mcp",
+        redirect_uri=f"http://127.0.0.1:{mcp2cli._find_free_port()}/callback",
+    )
+
+
 def _run_browser_login(provider, query, monkeypatch):
     """Run the default flow's redirect + callback handlers against a fake browser.
 
@@ -1017,12 +1027,10 @@ class TestBuildOAuthProvider:
                 redirect_uri="https://localhost:3334/callback",
             )
 
-    def test_redirect_uri_no_port_rejected(self):
+    @pytest.mark.parametrize("uri", ["http://localhost/callback", "http://localhost:0/callback"])
+    def test_redirect_uri_requires_a_usable_port(self, uri):
         with pytest.raises(SystemExit):
-            mcp2cli.build_oauth_provider(
-                "https://example.com/mcp",
-                redirect_uri="http://localhost/callback",
-            )
+            mcp2cli.build_oauth_provider("https://example.com/mcp", redirect_uri=uri)
 
     def test_redirect_uri_non_loopback_rejected(self):
         with pytest.raises(SystemExit):
@@ -1041,29 +1049,45 @@ class TestBuildOAuthProvider:
         )
         assert isinstance(provider, OAuthClientProvider)
 
-    def test_auth_code_random_port_when_no_redirect_uri(self, tmp_path, monkeypatch):
-        """Without redirect_uri and no cached client, _find_free_port() is called and the default URI is built."""
-        # Isolate OAUTH_DIR so no stale client.json interferes
+    @pytest.mark.parametrize(
+        "client_id, expires_in, expected",
+        [
+            (None, 3600, "cached"),
+            ("static-client", 3600, "cached"),
+            ("static-client", 0, "TOKEN-OK"),
+        ],
+    )
+    def test_token_use_without_a_registered_redirect_never_binds(
+        self, tmp_path, monkeypatch, client_id, expires_in, expected
+    ):
+        """Using or refreshing a token must work even if a sandbox denies bind."""
+        import anyio
+        from mcp.shared.auth import OAuthToken
+
         monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
 
-        called_with = []
+        def deny_bind(self, address):
+            raise PermissionError("loopback bind denied")
 
-        original = mcp2cli._find_free_port
+        monkeypatch.setattr(socket.socket, "bind", deny_bind)
+        provider = mcp2cli.build_oauth_provider(
+            "https://as.example.com/mcp", client_id=client_id
+        )
+        storage = provider.context.storage
+        token = OAuthToken(
+            access_token="cached",
+            token_type="Bearer",
+            refresh_token="refresh",
+            expires_in=expires_in,
+        )
+        anyio.run(storage.set_tokens, token)
+        token_forms = []
+        final = _drive_auth_flow(provider, _fake_authorization_server(token_forms))
 
-        def patched():
-            port = original()
-            called_with.append(port)
-            return port
-
-        monkeypatch.setattr(mcp2cli, "_find_free_port", patched)
-        from mcp.client.auth.oauth2 import OAuthClientProvider
-
-        provider = mcp2cli.build_oauth_provider("https://example.com/mcp")
-        assert isinstance(provider, OAuthClientProvider)
-        assert len(called_with) == 1
-        expected_uri = f"http://127.0.0.1:{called_with[0]}/callback"
-        redirect_uris = [str(u) for u in provider.context.client_metadata.redirect_uris]
-        assert expected_uri in redirect_uris
+        grants = [form["grant_type"] for form in token_forms]
+        assert grants == ([] if expires_in else ["refresh_token"])
+        assert final.headers["authorization"] == f"Bearer {expected}"
+        assert mcp2cli._get_cached_redirect_uri(storage) is None
 
     def test_client_id_only_preseeds_storage(self, tmp_path, monkeypatch):
         """client_id without client_secret pre-seeds client.json to skip DCR."""
@@ -1565,14 +1589,11 @@ class TestLocalListenerCallbackResult:
     construction -- is exercised.
     """
 
-    def test_redirect_with_iss_is_forwarded(self, tmp_path, monkeypatch):
+    def test_redirect_with_iss_is_forwarded(self, callback_provider, monkeypatch):
         """RFC 9207: an issuer that reaches the listener must reach the SDK, or
         the flow dies with 'Authorization response missing iss parameter'."""
-        monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
-        provider = mcp2cli.build_oauth_provider("https://example.com/mcp")
-
         result = _run_browser_login(
-            provider,
+            callback_provider,
             "code=live-code&state=live-state&iss=https%3A%2F%2Fissuer.example.com",
             monkeypatch,
         )
@@ -1581,13 +1602,10 @@ class TestLocalListenerCallbackResult:
         if _SDK_CARRIES_ISS:
             assert result.iss == "https://issuer.example.com"
 
-    def test_redirect_without_iss_stays_absent(self, tmp_path, monkeypatch):
+    def test_redirect_without_iss_stays_absent(self, callback_provider, monkeypatch):
         """Servers that omit iss must not be handed an empty one: the SDK only
         rejects a missing issuer when the metadata advertised it."""
-        monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
-        provider = mcp2cli.build_oauth_provider("https://example.com/mcp")
-
-        result = _run_browser_login(provider, "code=plain-code&state=plain-state", monkeypatch)
+        result = _run_browser_login(callback_provider, "code=plain-code&state=plain-state", monkeypatch)
 
         assert _code_state(result) == ("plain-code", "plain-state")
         if _SDK_CARRIES_ISS:
@@ -1596,21 +1614,6 @@ class TestLocalListenerCallbackResult:
 
 class TestCachedRedirectUriReuse:
     """Tests for issue #54 fix: reuse cached redirect_uri when port is free."""
-
-    def test_no_cache_picks_random_port(self, tmp_path, monkeypatch):
-        """When no client.json exists, a random port is chosen as before."""
-        monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
-
-        # Ensure no cached client
-        storage = mcp2cli.FileTokenStorage("https://example.com/mcp")
-        assert not storage._client_path.exists()
-
-        provider = mcp2cli.build_oauth_provider("https://example.com/mcp")
-        redirect_uris = [str(u) for u in provider.context.client_metadata.redirect_uris]
-        # Should be a loopback URI with some port
-        assert len(redirect_uris) == 1
-        assert redirect_uris[0].startswith("http://127.0.0.1:")
-        assert redirect_uris[0].endswith("/callback")
 
     def test_cached_redirect_uri_reused(self, tmp_path, monkeypatch):
         """When client.json exists with a redirect_uri, that port is reused."""
@@ -1763,25 +1766,20 @@ class TestLazyCallbackListener:
             assert uris == [cached_uri]
         assert json.loads(storage._client_path.read_text())["client_id"] == "cached-dcr-id"
 
-    def test_login_serves_redirect_and_releases_port(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
-        provider = mcp2cli.build_oauth_provider(self.URL)
+    def test_login_serves_redirect_and_releases_port(self, callback_provider, monkeypatch):
         port = mcp2cli.urlparse(
-            str(provider.context.client_metadata.redirect_uris[0])
+            str(callback_provider.context.client_metadata.redirect_uris[0])
         ).port
 
-        result = _run_browser_login(provider, "code=c1&state=s1", monkeypatch)
+        result = _run_browser_login(callback_provider, "code=c1&state=s1", monkeypatch)
 
         assert _code_state(result) == ("c1", "s1")
         assert _port_bindable("127.0.0.1", port)
 
-    def test_each_login_binds_its_own_listener(self, tmp_path, monkeypatch):
+    def test_each_login_binds_its_own_listener(self, callback_provider, monkeypatch):
         """A provider that logs in twice (a 401 after the first login) rebinds."""
-        monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
-        provider = mcp2cli.build_oauth_provider(self.URL)
-
-        first = _run_browser_login(provider, "code=c1&state=s1", monkeypatch)
-        second = _run_browser_login(provider, "code=c2&state=s2", monkeypatch)
+        first = _run_browser_login(callback_provider, "code=c1&state=s1", monkeypatch)
+        second = _run_browser_login(callback_provider, "code=c2&state=s2", monkeypatch)
 
         assert _code_state(first) == ("c1", "s1")
         assert _code_state(second) == ("c2", "s2")
@@ -1853,8 +1851,7 @@ class TestLazyCallbackListener:
             assert storage._tokens_path.exists()
 
             fresh = mcp2cli.build_oauth_provider(self.URL)
-            fresh_uri = str(fresh.context.client_metadata.redirect_uris[0])
-            assert mcp2cli.urlparse(fresh_uri).port != taken_port
+            assert fresh.context.client_metadata.redirect_uris is None
 
     @_BUSY_PORT_OCCUPANTS
     @pytest.mark.parametrize("client_id", [None, "fixed-client-id"])
@@ -2214,7 +2211,7 @@ class TestManualCallbackProvider:
         assert "--oauth-manual-callback" not in argv
 
 
-def _fake_authorization_server(token_forms):
+def _fake_authorization_server(token_forms, *, step_up=False):
     """An httpx responder playing MCP server + authorization server (with DCR).
 
     Every token-endpoint form is appended to ``token_forms``.
@@ -2224,6 +2221,12 @@ def _fake_authorization_server(token_forms):
     def respond(request):
         path = request.url.path
         if path == "/mcp" and "authorization" not in request.headers:
+            if step_up:
+                return httpx.Response(
+                    403,
+                    headers={"WWW-Authenticate": 'Bearer error="insufficient_scope", scope="write"'},
+                    request=request,
+                )
             return httpx.Response(
                 401,
                 headers={
@@ -2299,12 +2302,15 @@ def _drive_auth_flow(provider, respond):
 class TestManualCallbackEndToEnd:
     """The pasted URL must actually complete the PKCE exchange (issue #71)."""
 
-    def test_pasted_callback_completes_token_exchange(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("step_up", [False, True])
+    def test_pasted_callback_completes_token_exchange(self, tmp_path, monkeypatch, step_up):
         httpx = _sdk_httpx()
 
         monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
         provider = mcp2cli.build_oauth_provider(
-            "https://as.example.com/mcp", manual_callback=True
+            "https://as.example.com/mcp",
+            client_id="static-client" if step_up else None,
+            manual_callback=True,
         )
 
         # Stand in for the browser on the user's laptop: take the URL mcp2cli
@@ -2315,19 +2321,24 @@ class TestManualCallbackEndToEnd:
 
         async def redirect_handler(url):
             await original_redirect(url)
-            state = httpx.URL(url).params["state"]
+            params = httpx.URL(url).params
+            state = params["state"]
+            uri = params["redirect_uri"]
+            assert mcp2cli.urlparse(uri).port
+            assert uri == str(provider.context.client_info.redirect_uris[0])
             monkeypatch.setattr(
                 sys,
                 "stdin",
-                io.StringIO(f"http://127.0.0.1:9/callback?code=THE-CODE&state={state}\n"),
+                io.StringIO(f"{uri}?code=THE-CODE&state={state}\n"),
             )
 
         provider.context.redirect_handler = redirect_handler
 
         token_forms = []
-        final = _drive_auth_flow(provider, _fake_authorization_server(token_forms))
+        final = _drive_auth_flow(provider, _fake_authorization_server(token_forms, step_up=step_up))
 
         assert len(token_forms) == 1, "expected exactly one token exchange"
+        assert token_forms[0]["redirect_uri"] == str(provider.context.client_metadata.redirect_uris[0])
         assert token_forms[0].get("code") == "THE-CODE"
         assert token_forms[0].get("code_verifier"), "PKCE verifier must be sent"
         assert final.headers.get("authorization") == "Bearer TOKEN-OK"
@@ -2336,20 +2347,51 @@ class TestManualCallbackEndToEnd:
 class TestBrowserCallbackEndToEnd:
     """The default flow completes a real PKCE exchange with a lazily bound listener."""
 
-    def test_browser_redirect_completes_token_exchange(self, tmp_path, monkeypatch):
+    def test_registration_reserves_the_port_until_the_flow_is_closed(
+        self, tmp_path, monkeypatch
+    ):
+        import anyio
+
+        monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
+        url = "https://as.example.com/mcp"
+        provider = mcp2cli.build_oauth_provider(url)
+        respond = _fake_authorization_server([])
+
+        async def register():
+            request = _sdk_httpx().Request("GET", url)
+            async with contextlib.aclosing(provider.async_auth_flow(request)) as flow:
+                outbound = await anext(flow)
+                while outbound.url.path != "/register":
+                    outbound = await flow.asend(respond(outbound))
+                uri = json.loads(outbound.content)["redirect_uris"][0]
+                port = mcp2cli.urlparse(uri).port
+                assert port and not _port_bindable("127.0.0.1", port)
+                return port
+
+        port = anyio.run(register)
+        assert _port_bindable("127.0.0.1", port)
+
+    @pytest.mark.parametrize("client_id", [None, "static-client"])
+    def test_browser_redirect_completes_token_exchange(self, tmp_path, monkeypatch, client_id):
         import threading
         from urllib.request import urlopen
 
         httpx = _sdk_httpx()
 
         monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
-        provider = mcp2cli.build_oauth_provider("https://as.example.com/mcp")
-        redirect_uri = str(provider.context.client_metadata.redirect_uris[0])
-        port = mcp2cli.urlparse(redirect_uri).port
+        provider = mcp2cli.build_oauth_provider(
+            "https://as.example.com/mcp", client_id=client_id
+        )
+        assert provider.context.client_metadata.redirect_uris is None
         browsers = []
 
         def _browser(url):
-            state = httpx.URL(url).params["state"]
+            params = httpx.URL(url).params
+            assert params["client_id"] == (client_id or "dcr-client")
+            state = params["state"]
+            redirect_uri = params["redirect_uri"]
+            assert redirect_uri == str(provider.context.client_metadata.redirect_uris[0])
+            assert redirect_uri == str(provider.context.client_info.redirect_uris[0])
             thread = threading.Thread(
                 target=lambda: urlopen(
                     f"{redirect_uri}?code=THE-CODE&state={state}", timeout=5
@@ -2371,8 +2413,12 @@ class TestBrowserCallbackEndToEnd:
         assert len(browsers) == 1
         assert [form.get("code") for form in token_forms] == ["THE-CODE"]
         assert final.headers.get("authorization") == "Bearer TOKEN-OK"
+        redirect_uri = token_forms[0]["redirect_uri"]
+        assert redirect_uri == str(provider.context.client_metadata.redirect_uris[0])
+        port = mcp2cli.urlparse(redirect_uri).port
+        assert port and redirect_uri == f"http://127.0.0.1:{port}/callback"
         assert _port_bindable("127.0.0.1", port), "listener closed after the login"
-        storage = mcp2cli.FileTokenStorage("https://as.example.com/mcp")
+        storage = provider.context.storage
         assert json.loads(storage._client_path.read_text())["redirect_uris"] == [
             redirect_uri
         ]

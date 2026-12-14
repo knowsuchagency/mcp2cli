@@ -1492,8 +1492,12 @@ def build_oauth_provider(
             **{scope_kwarg: scope},
         )
 
+    from contextlib import aclosing
+
     from mcp.client.auth.oauth2 import OAuthClientProvider
+    from mcp.client.auth.utils import extract_field_from_www_auth
     from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata
+    from pydantic import AnyUrl
 
     class _RobustOAuthClientProvider(OAuthClientProvider):
         """OAuthClientProvider with cross-process expiry + stale-DCR recovery.
@@ -1542,6 +1546,48 @@ def build_oauth_provider(
             storage = self.context.storage
             if isinstance(storage, FileTokenStorage):
                 storage.restore_discovery(self.context)
+
+        async def async_auth_flow(self, request):
+            # Both SDK majors register the client inline, before calling the
+            # redirect handler. Set the URI when the resource challenges us,
+            # before handing that response back to the SDK. A refresh request
+            # can also get a 401, but doesn't need a callback.
+            nonlocal server
+            async with aclosing(super().async_auth_flow(request)) as flow:
+                outgoing = await anext(flow)
+                try:
+                    while True:
+                        response = yield outgoing
+                        if outgoing is request and not port and (
+                            response.status_code == 401
+                            or (
+                                response.status_code == 403
+                                and extract_field_from_www_auth(response, "error")
+                                == "insufficient_scope"
+                            )
+                        ):
+                            self._prepare_redirect()
+                        outgoing = await flow.asend(response)
+                except StopAsyncIteration:
+                    return
+                finally:
+                    # Discovery or registration can fail before the callback.
+                    if server is not None:
+                        server.server_close()
+                        server = None
+
+        def _prepare_redirect(self) -> None:
+            nonlocal port, server
+            if manual_callback:
+                port = _find_free_port()
+            else:
+                # Keep the OS-assigned port through registration and consent.
+                server = _CallbackHTTPServer(callback_host, 0)
+                port = server.server_port
+            uris = [AnyUrl(f"http://{callback_host}:{port}/callback")]
+            self.context.client_metadata.redirect_uris = uris
+            if self.context.client_info is not None:
+                self.context.client_info.redirect_uris = uris
 
         async def _handle_token_response(self, response) -> None:
             await super()._handle_token_response(response)
@@ -1642,9 +1688,9 @@ def build_oauth_provider(
                 file=sys.stderr,
             )
             sys.exit(1)
-        if parsed.port is None:
+        if not parsed.port:
             print(
-                "Error: --oauth-redirect-uri must include an explicit port number "
+                "Error: --oauth-redirect-uri must include a positive port number "
                 "(e.g. http://localhost:3334/oauth/callback).",
                 file=sys.stderr,
             )
@@ -1659,19 +1705,8 @@ def build_oauth_provider(
         callback_host = parsed.hostname
         port = parsed.port
     else:
-        # Issue #54: When DCR is used without an explicit redirect_uri,
-        # _find_free_port() picks a new random port on every run.  If a
-        # cached client.json already exists (from a prior run), its
-        # registered redirect_uris[0] carries the ORIGINAL port.  Sending
-        # an auth request with a different port causes the auth server to
-        # reject the mismatch ("callback URL is invalid").
-        #
-        # Fix: reuse the cached redirect_uri whatever the port's state right
-        # now.  A busy port here usually means a parallel mcp2cli run for the
-        # same server is logging in; discarding the registration because of
-        # it would orphan tokens.json (no client_info, no refresh).  Whether
-        # the port is free only matters once a login needs a listener, so
-        # redirect_handler decides then.
+        # Issue #54: reuse the registered URI even if another login holds
+        # the port. Without one, wait for a challenge before choosing a port.
         cached_uri = _get_cached_redirect_uri(storage)
         cached = urlparse(cached_uri or "")
         if cached_uri is not None and cached.port:
@@ -1679,13 +1714,12 @@ def build_oauth_provider(
             port = cached.port
             redirect_uri = cached_uri
         else:
-            port = _find_free_port()
+            port = 0
             callback_host = "127.0.0.1"
-            redirect_uri = f"http://127.0.0.1:{port}/callback"
 
     client_metadata = OAuthClientMetadata(
         client_name=client_name,
-        redirect_uris=[redirect_uri],
+        redirect_uris=[AnyUrl(redirect_uri)] if redirect_uri is not None else None,
         grant_types=["authorization_code", "refresh_token"],
         response_types=["code"],
         scope=scope,
@@ -1707,13 +1741,14 @@ def build_oauth_provider(
             client_id=client_id,
             client_secret=client_secret,
             token_endpoint_auth_method=auth_method,
-            redirect_uris=[redirect_uri],
+            redirect_uris=client_metadata.redirect_uris,
             grant_types=["authorization_code", "refresh_token"],
             response_types=["code"],
             scope=scope,
         )
         storage.write_client_info(pre_client_info)
 
+    server: _CallbackHTTPServer | None = None
     if manual_callback:
         # Nothing on this host can receive the redirect (e.g. a VPS reached
         # over SSH), so print the URL for a browser elsewhere and take the
@@ -1736,14 +1771,6 @@ def build_oauth_provider(
             code, state, iss = await anyio.to_thread.run_sync(_prompt_oauth_callback)
             return _authorization_code_result(code, state, iss)
     else:
-        # The listener is bound per login, never at build time: most
-        # invocations only use or refresh a token, and a socket held for the
-        # whole run makes parallel runs for the same server collide on the
-        # callback port.  redirect_handler binds it before opening the browser
-        # and hands it to callback_handler, which serves one redirect and
-        # closes it.
-        server: _CallbackHTTPServer | None = None
-
         async def redirect_handler(auth_url: str) -> None:
             nonlocal server
             _CallbackHandler.auth_code = None
@@ -1752,7 +1779,8 @@ def build_oauth_provider(
             _CallbackHandler.error = None
             _CallbackHandler.done = threading.Event()
             try:
-                listener = _CallbackHTTPServer(callback_host, port)
+                # A fresh registration already reserved its random port.
+                listener = server or _CallbackHTTPServer(callback_host, port)
             except OSError as exc:
                 if port_chosen_by_caller:
                     # Re-registering would land on the same fixed port, so
@@ -1775,6 +1803,7 @@ def build_oauth_provider(
                 webbrowser.open(auth_url)
             except BaseException:
                 listener.server_close()
+                server = None
                 raise
             server = listener
 
