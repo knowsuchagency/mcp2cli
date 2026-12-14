@@ -604,8 +604,9 @@ async def _streamable_streams(url: str, headers=None, auth=None):
             yield streams[0], streams[1]
 
 
-async def _list_tools_page(session, cursor: str | None):
-    """Request one page of ``tools/list``.
+async def _list_page(session, method: str, cursor: str | None):
+    """Request one page of a paginated ``*/list`` call (``method`` is the
+    session method name, e.g. ``list_tools``).
 
     Both majors accept ``params``; v1's ``cursor=`` shorthand is deprecated
     there and gone in v2, so this is the one spelling that works on both.
@@ -613,7 +614,7 @@ async def _list_tools_page(session, cursor: str | None):
     from mcp.types import PaginatedRequestParams
 
     params = PaginatedRequestParams(cursor=cursor) if cursor else None
-    return await session.list_tools(params=params)
+    return await getattr(session, method)(params=params)
 
 
 def _authorization_code_result(code: str, state: str | None, iss: str | None = None):
@@ -4309,7 +4310,7 @@ async def _handle_resources(
 ):
     _out = dict(pretty=pretty, raw=raw, toon=toon, head=head, json_output=json_output)
     if action == "list":
-        result = await session.list_resources()
+        resources = await _list_all_resources(session)
         data = [
             {
                 "name": r.name,
@@ -4317,11 +4318,11 @@ async def _handle_resources(
                 "description": r.description or "",
                 "mimeType": _mcp_attr(r, "mimeType") or "",
             }
-            for r in result.resources
+            for r in resources
         ]
         output_result(data, **_out)
     elif action == "templates":
-        result = await session.list_resource_templates()
+        templates = await _list_all_resource_templates(session)
         data = [
             {
                 "name": t.name,
@@ -4329,7 +4330,7 @@ async def _handle_resources(
                 "description": t.description or "",
                 "mimeType": _mcp_attr(t, "mimeType") or "",
             }
-            for t in _mcp_attr(result, "resourceTemplates")
+            for t in templates
         ]
         output_result(data, **_out)
     elif action == "read":
@@ -4423,7 +4424,7 @@ async def _handle_prompts(
 ):
     _out = dict(pretty=pretty, raw=raw, toon=toon, head=head, json_output=json_output)
     if action == "list":
-        result = await session.list_prompts()
+        prompts = await _list_all_prompts(session)
         data = [
             {
                 "name": p.name,
@@ -4437,7 +4438,7 @@ async def _handle_prompts(
                     for a in (p.arguments or [])
                 ],
             }
-            for p in result.prompts
+            for p in prompts
         ]
         output_result(data, **_out)
     elif action == "get":
@@ -4803,20 +4804,37 @@ def _extract_content_parts(content_list, *, attrs=("text", "data")) -> str:
     return "\n".join(parts) if parts else ""
 
 
-async def _list_all_tools(session):
-    """Fetch every tool from an MCP session, following `nextCursor` until
-    exhausted. Per the MCP spec, tools/list is paginated and page size is
+async def _list_all(session, method: str, field: str):
+    """Fetch every item of a paginated MCP list call, following `nextCursor`
+    until exhausted. Per the MCP spec, tools/list, resources/list,
+    resources/templates/list and prompts/list are paginated and page size is
     entirely up to the server, so a single call is not guaranteed to return
-    the full tool set: https://modelcontextprotocol.io/specification/2025-06-18/server/utilities/pagination
+    the full set: https://modelcontextprotocol.io/specification/2025-06-18/server/utilities/pagination
     """
-    tools = []
+    items = []
     cursor = None
     while True:
-        result = await _list_tools_page(session, cursor)
-        tools.extend(result.tools)
+        result = await _list_page(session, method, cursor)
+        items.extend(_mcp_attr(result, field))
         cursor = _mcp_attr(result, "nextCursor")
         if not cursor:
-            return tools
+            return items
+
+
+async def _list_all_tools(session):
+    return await _list_all(session, "list_tools", "tools")
+
+
+async def _list_all_resources(session):
+    return await _list_all(session, "list_resources", "resources")
+
+
+async def _list_all_resource_templates(session):
+    return await _list_all(session, "list_resource_templates", "resourceTemplates")
+
+
+async def _list_all_prompts(session):
+    return await _list_all(session, "list_prompts", "prompts")
 
 
 async def _dispatch_list_tools(session, params):
@@ -4830,7 +4848,7 @@ async def _dispatch_call_tool(session, params):
 
 
 async def _dispatch_list_resources(session, params):
-    result = await session.list_resources()
+    resources = await _list_all_resources(session)
     return [
         {
             "name": r.name,
@@ -4838,7 +4856,7 @@ async def _dispatch_list_resources(session, params):
             "description": r.description or "",
             "mimeType": _mcp_attr(r, "mimeType") or "",
         }
-        for r in result.resources
+        for r in resources
     ]
 
 
@@ -4848,7 +4866,7 @@ async def _dispatch_read_resource(session, params):
 
 
 async def _dispatch_list_resource_templates(session, params):
-    result = await session.list_resource_templates()
+    templates = await _list_all_resource_templates(session)
     return [
         {
             "name": t.name,
@@ -4856,12 +4874,12 @@ async def _dispatch_list_resource_templates(session, params):
             "description": t.description or "",
             "mimeType": _mcp_attr(t, "mimeType") or "",
         }
-        for t in _mcp_attr(result, "resourceTemplates")
+        for t in templates
     ]
 
 
 async def _dispatch_list_prompts(session, params):
-    result = await session.list_prompts()
+    prompts = await _list_all_prompts(session)
     return [
         {
             "name": p.name,
@@ -4871,7 +4889,7 @@ async def _dispatch_list_prompts(session, params):
                 for a in (p.arguments or [])
             ],
         }
-        for p in result.prompts
+        for p in prompts
     ]
 
 
