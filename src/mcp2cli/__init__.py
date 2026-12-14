@@ -2720,7 +2720,7 @@ def _build_graphql_param(arg: dict, types_by_name: dict) -> ParamDef:
         param_schema["items"] = {"type": item_map.get(item_type_name, "string")}
     elif named_t.get("kind") == "INPUT_OBJECT":
         param_schema["type"] = "object"
-    elif named_t.get("kind") == "ENUM":
+    elif named_t.get("kind") == "ENUM" or named_t.get("name") in ("String", "ID"):
         param_schema["type"] = "string"
 
     arg_desc = arg.get("description") or arg["name"]
