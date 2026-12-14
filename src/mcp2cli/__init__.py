@@ -1710,14 +1710,24 @@ def build_oauth_provider(
             if server is None:
                 raise RuntimeError("OAuth callback requested before the login started")
             listener, server = server, None
+            # Closing a socket another thread is still polling does not free
+            # the port on Linux, so the serving thread polls in short slices
+            # and is stopped and joined before the listener is closed.
+            listener.timeout = 0.2
+            stop = threading.Event()
+
+            def serve() -> None:
+                while not stop.is_set():
+                    listener.handle_request()
+
+            thread = threading.Thread(target=serve, daemon=True)
             try:
-                # Run the HTTP server in a thread, wait for the callback
-                thread = threading.Thread(target=listener.handle_request, daemon=True)
                 thread.start()
-                # Wait with timeout
                 if not _CallbackHandler.done.wait(timeout=300):
                     raise TimeoutError("OAuth callback timed out after 5 minutes")
             finally:
+                stop.set()
+                thread.join(timeout=5)
                 listener.server_close()
             if _CallbackHandler.error:
                 raise RuntimeError(f"OAuth error: {_CallbackHandler.error}")
