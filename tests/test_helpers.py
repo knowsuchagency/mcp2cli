@@ -1461,6 +1461,23 @@ class TestResolveRefsRobustness:
         assert self._schema(resolve_refs(spec)) == {"$ref": "other.yaml#/components/Pet"}
         assert capsys.readouterr().err == ""
 
+    def test_property_named_ref_is_not_a_reference(self):
+        # `properties` maps names to schemas, so a property may be literally
+        # called "$ref". Its value is a schema dict, not a reference string.
+        spec = {
+            "components": {"Id": {"type": "integer"}},
+            "paths": {"/x": {"get": {"schema": {
+                "type": "object",
+                "properties": {
+                    "$ref": {"type": "string"},
+                    "id": {"$ref": "#/components/Id"},
+                },
+            }}}},
+        }
+        props = self._schema(resolve_refs(spec))["properties"]
+        assert props["$ref"] == {"type": "string"}
+        assert props["id"] == {"type": "integer"}
+
 
 class TestSplitShellCommand:
     """--mcp-stdio/--spec command strings: POSIX shlex rules eat Windows
