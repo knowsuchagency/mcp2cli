@@ -403,7 +403,7 @@ class TestFileTokenStorage:
         self, tmp_path, monkeypatch, permissive_umask
     ):
         monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
-        mcp2cli.build_oauth_provider(
+        provider = mcp2cli.build_oauth_provider(
             "https://example.com/mcp",
             client_id="id",
             client_secret="secret",
@@ -411,8 +411,7 @@ class TestFileTokenStorage:
             flow="authorization_code",
             manual_callback=True,
         )
-        storage = mcp2cli.FileTokenStorage("https://example.com/mcp")
-        assert _mode(storage._client_path) == 0o600
+        assert _mode(provider.context.storage._client_path) == 0o600
 
     @posix_only
     def test_oauth_dirs_are_owner_only(
@@ -809,6 +808,33 @@ class TestRobustOAuthClientProvider:
             token_endpoint=self._SPLIT_TOKEN_ENDPOINT,
         )
 
+    def test_explicit_client_cannot_replace_dynamic_registration(self):
+        """Even the same client ID may refer to a different registration."""
+        import anyio
+
+        url = self._SPLIT_SERVER_URL
+        uri = "http://127.0.0.1:19885/callback"
+        storage = mcp2cli.FileTokenStorage(url)
+        _seed_dcr_client(storage, uri, client_id="gateway-client")
+        dynamic = mcp2cli.build_oauth_provider(url)
+        anyio.run(dynamic._initialize)
+        self._seed_discovery(dynamic.context)
+        anyio.run(dynamic._handle_token_response, _token_endpoint_response(
+            200, b'{"access_token":"dynamic","token_type":"Bearer","expires_in":300}'
+        ))
+
+        explicit = self._split_origin_provider(19886)
+        anyio.run(explicit._initialize)
+        assert explicit.context.current_tokens is None
+        assert explicit.context.oauth_metadata is None
+        assert explicit.context.storage.get_expires_at() is None
+
+        restarted = mcp2cli.build_oauth_provider(url)
+        anyio.run(restarted._initialize)
+        assert str(restarted.context.client_info.redirect_uris[0]) == uri
+        assert restarted.context.current_tokens.access_token == "dynamic"
+        assert restarted.context.auth_server_url == self._SPLIT_ISSUER
+
     def test_refresh_after_restart_targets_discovered_token_endpoint(
         self, tmp_path, monkeypatch
     ):
@@ -841,7 +867,7 @@ class TestRobustOAuthClientProvider:
 
         anyio.run(_login)
         # The access token has since expired.
-        storage = mcp2cli.FileTokenStorage(self._SPLIT_SERVER_URL)
+        storage = first.context.storage
         storage._tokens_meta_path.write_text(
             json.dumps({"expires_at": time.time() - 60})
         )
@@ -942,7 +968,9 @@ class TestRobustClientCredentialsProvider:
         from mcp.shared.auth import OAuthToken
 
         monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
-        storage = mcp2cli.FileTokenStorage("https://example.com/mcp")
+        storage = mcp2cli.FileTokenStorage(
+            "https://example.com/mcp", client_id="my-id", client_credentials=True,
+        )
 
         async def _setup():
             await storage.set_tokens(
@@ -975,6 +1003,71 @@ class TestRobustClientCredentialsProvider:
 
 class TestBuildOAuthProvider:
     """Tests for build_oauth_provider factory."""
+
+    @pytest.mark.parametrize("client_secret", [None, "secret"])
+    @pytest.mark.asyncio
+    async def test_switching_client_ids_preserves_each_grant(self, client_secret):
+        from mcp.shared.auth import OAuthToken
+
+        def provider(client_id: str):
+            return mcp2cli.build_oauth_provider(
+                "https://example.com/mcp", client_id=client_id,
+                client_secret=client_secret, redirect_uri="http://localhost:19877/cb",
+            )
+
+        first = provider("a")
+        await first.context.storage.set_tokens(OAuthToken(
+            access_token="token-a", refresh_token="refresh-a", token_type="Bearer",
+        ))
+        second = provider("b")
+        await second._initialize()
+        assert second.context.current_tokens is None
+        await second.context.storage.set_tokens(OAuthToken(
+            access_token="token-b", token_type="Bearer",
+        ))
+
+        restarted = provider("a")
+        await restarted._initialize()
+        assert restarted.context.current_tokens.access_token == "token-a"
+        assert restarted.context.current_tokens.refresh_token == "refresh-a"
+
+    @pytest.mark.asyncio
+    async def test_machine_grant_does_not_use_user_token_for_same_client(self):
+        from mcp.shared.auth import OAuthToken
+
+        def provider(flow: str):
+            return mcp2cli.build_oauth_provider(
+                "https://example.com/mcp", client_id="app", client_secret="secret",
+                flow=flow, redirect_uri="http://localhost:19877/cb",
+            )
+
+        user = provider("authorization_code")
+        await user.context.storage.set_tokens(OAuthToken(
+            access_token="user", token_type="Bearer",
+        ))
+        machine = provider("auto")
+        await machine._initialize()
+        assert machine.context.current_tokens is None
+        await machine.context.storage.set_tokens(OAuthToken(
+            access_token="machine", token_type="Bearer",
+        ))
+        restarted = provider("client_credentials")
+        await restarted._initialize()
+        assert restarted.context.current_tokens.access_token == "machine"
+
+    @pytest.mark.parametrize("client_id", [None, "app"])
+    @pytest.mark.asyncio
+    async def test_ambiguous_url_only_tokens_are_ignored(self, client_id):
+        # Earlier versions used the first 16 hex digits of SHA-256(url).
+        legacy = mcp2cli.OAUTH_DIR / "c3d80a4ed901ee05"
+        legacy.mkdir(parents=True)
+        (legacy / "tokens.json").write_text('{"access_token":"old","token_type":"Bearer"}')
+        provider = mcp2cli.build_oauth_provider(
+            "https://example.com/mcp", client_id=client_id,
+            redirect_uri="http://localhost:19877/cb",
+        )
+        await provider._initialize()
+        assert provider.context.current_tokens is None
 
     def test_client_credentials_returns_provider(self):
         provider = mcp2cli.build_oauth_provider(
@@ -1077,7 +1170,7 @@ class TestBuildOAuthProvider:
         )
         assert isinstance(provider, OAuthClientProvider)
 
-        storage = mcp2cli.FileTokenStorage("https://example.com/mcp")
+        storage = provider.context.storage
         assert storage._client_path.exists()
         import json
         data = json.loads(storage._client_path.read_text())
@@ -1106,7 +1199,7 @@ class TestBuildOAuthProvider:
         client_secret_post auth method."""
         monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
 
-        mcp2cli.build_oauth_provider(
+        provider = mcp2cli.build_oauth_provider(
             "https://example.com/mcp",
             client_id="slack-client-id",
             client_secret="slack-client-secret",
@@ -1114,7 +1207,7 @@ class TestBuildOAuthProvider:
             flow="authorization_code",
         )
 
-        storage = mcp2cli.FileTokenStorage("https://example.com/mcp")
+        storage = provider.context.storage
         assert storage._client_path.exists()
         data = json.loads(storage._client_path.read_text())
         assert data["client_id"] == "slack-client-id"
@@ -1867,7 +1960,7 @@ class TestLazyCallbackListener:
 
         monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
         monkeypatch.setattr(mcp2cli.webbrowser, "open", lambda url: True)
-        storage = mcp2cli.FileTokenStorage(self.URL)
+        storage = mcp2cli.FileTokenStorage(self.URL, client_id=client_id)
 
         with occupy() as taken_port:
             uri = f"http://127.0.0.1:{taken_port}/callback"
