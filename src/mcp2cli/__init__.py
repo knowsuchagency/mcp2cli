@@ -2103,6 +2103,70 @@ def print_tool_schema(tools: list[dict], query: str, pretty: bool = False) -> No
 # ---------------------------------------------------------------------------
 
 
+def _inline_schema_refs(schema: dict) -> dict:
+    """Inline the local ``#/...`` $refs of one tool's inputSchema.
+
+    Pydantic-based servers (FastMCP, the official Python SDK) put every enum
+    and nested model in ``$defs`` and point at it with ``$ref``. Keywords
+    beside a ``$ref`` override the definition's, except ``properties`` and
+    ``required``, which are merged so the field keeps the definition's
+    members. A cycle is cut with the ``$ref`` left in place, as is a dangling
+    reference.
+
+    ``$defs`` and ``definitions`` are not walked themselves, and each
+    definition is resolved once and then shared, so definitions that
+    reference each other many times do not blow up the result.
+    """
+    resolved_refs: dict[str, dict] = {}
+
+    def resolve(ref, seen):
+        if ref in resolved_refs:
+            return resolved_refs[ref]
+        if ref in seen:
+            return None
+        try:
+            target = _json_pointer_lookup(schema, _json_pointer_tokens(ref[2:]))
+        except LookupError:
+            return None
+        if not isinstance(target, dict):
+            return None
+        resolved_refs[ref] = walk(target, seen | {ref})
+        return resolved_refs[ref]
+
+    def walk(node, seen):
+        if isinstance(node, list):
+            return [walk(item, seen) for item in node]
+        if not isinstance(node, dict):
+            return node
+        out = {
+            k: v if k in ("$defs", "definitions") else walk(v, seen)
+            for k, v in node.items()
+            if k != "$ref"
+        }
+        ref = node.get("$ref")
+        if ref is None:
+            return out
+        if not (isinstance(ref, str) and ref.startswith("#/")):
+            return {**out, "$ref": ref}
+        resolved = resolve(ref, seen)
+        if resolved is None:
+            return {**out, "$ref": ref}
+        if not out:
+            return resolved
+        merged = {**resolved, **out}
+        if isinstance(resolved.get("properties"), dict) and isinstance(
+            out.get("properties"), dict
+        ):
+            merged["properties"] = {**resolved["properties"], **out["properties"]}
+        if isinstance(resolved.get("required"), list) and isinstance(
+            out.get("required"), list
+        ):
+            merged["required"] = list(dict.fromkeys(resolved["required"] + out["required"]))
+        return merged
+
+    return walk(schema, frozenset())
+
+
 def extract_mcp_commands(tools: list[dict]) -> list[CommandDef]:
     commands: list[CommandDef] = []
     base_names = [to_kebab(tool.get("name", "unknown")) for tool in tools]
@@ -2134,7 +2198,7 @@ def extract_mcp_commands(tools: list[dict]) -> list[CommandDef]:
 
     for tool, name in zip(tools, cli_names):
         desc = tool.get("description", "")
-        schema = tool.get("inputSchema", {})
+        schema = _inline_schema_refs(tool.get("inputSchema") or {})
         required_fields = set(schema.get("required", []))
         params: list[ParamDef] = []
 
