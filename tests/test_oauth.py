@@ -1057,11 +1057,11 @@ class TestBuildOAuthProvider:
             ("static-client", 0, "TOKEN-OK"),
         ],
     )
-    def test_token_use_without_a_registered_redirect_never_binds(
+    @pytest.mark.asyncio
+    async def test_token_use_without_a_registered_redirect_never_binds(
         self, tmp_path, monkeypatch, client_id, expires_in, expected
     ):
         """Using or refreshing a token must work even if a sandbox denies bind."""
-        import anyio
         from mcp.shared.auth import OAuthToken
 
         monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
@@ -1069,20 +1069,23 @@ class TestBuildOAuthProvider:
         def deny_bind(self, address):
             raise PermissionError("loopback bind denied")
 
-        monkeypatch.setattr(socket.socket, "bind", deny_bind)
-        provider = mcp2cli.build_oauth_provider(
-            "https://as.example.com/mcp", client_id=client_id
-        )
-        storage = provider.context.storage
         token = OAuthToken(
             access_token="cached",
             token_type="Bearer",
             refresh_token="refresh",
             expires_in=expires_in,
         )
-        anyio.run(storage.set_tokens, token)
         token_forms = []
-        final = _drive_auth_flow(provider, _fake_authorization_server(token_forms))
+        # Windows uses a TCP socket pair to start the event loop itself.
+        # Deny binds only while exercising the provider on the running loop.
+        with monkeypatch.context() as guard:
+            guard.setattr(socket.socket, "bind", deny_bind)
+            provider = mcp2cli.build_oauth_provider(
+                "https://as.example.com/mcp", client_id=client_id
+            )
+            storage = provider.context.storage
+            await storage.set_tokens(token)
+            final = await _drive_auth_flow(provider, _fake_authorization_server(token_forms))
 
         grants = [form["grant_type"] for form in token_forms]
         assert grants == ([] if expires_in else ["refresh_token"])
@@ -2280,30 +2283,25 @@ def _fake_authorization_server(token_forms, *, step_up=False):
     return respond
 
 
-def _drive_auth_flow(provider, respond):
-    """Run the provider's auth flow for one MCP request; return the final request."""
-    import anyio
-
+async def _drive_auth_flow(provider, respond):
+    """Run the provider's auth flow for one MCP request and return the final request."""
     httpx = _sdk_httpx()
-
-    async def drive():
-        request = httpx.Request("GET", "https://as.example.com/mcp")
-        flow = provider.async_auth_flow(request)
-        outbound = await flow.__anext__()
+    request = httpx.Request("GET", "https://as.example.com/mcp")
+    async with contextlib.aclosing(provider.async_auth_flow(request)) as flow:
+        outbound = await anext(flow)
         while True:
             try:
                 outbound = await flow.asend(respond(outbound))
             except StopAsyncIteration:
                 return outbound
 
-    return anyio.run(drive)
-
 
 class TestManualCallbackEndToEnd:
     """The pasted URL must actually complete the PKCE exchange (issue #71)."""
 
     @pytest.mark.parametrize("step_up", [False, True])
-    def test_pasted_callback_completes_token_exchange(self, tmp_path, monkeypatch, step_up):
+    @pytest.mark.asyncio
+    async def test_pasted_callback_completes_token_exchange(self, tmp_path, monkeypatch, step_up):
         httpx = _sdk_httpx()
 
         monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
@@ -2335,7 +2333,9 @@ class TestManualCallbackEndToEnd:
         provider.context.redirect_handler = redirect_handler
 
         token_forms = []
-        final = _drive_auth_flow(provider, _fake_authorization_server(token_forms, step_up=step_up))
+        final = await _drive_auth_flow(
+            provider, _fake_authorization_server(token_forms, step_up=step_up)
+        )
 
         assert len(token_forms) == 1, "expected exactly one token exchange"
         assert token_forms[0]["redirect_uri"] == str(provider.context.client_metadata.redirect_uris[0])
@@ -2372,7 +2372,10 @@ class TestBrowserCallbackEndToEnd:
         assert _port_bindable("127.0.0.1", port)
 
     @pytest.mark.parametrize("client_id", [None, "static-client"])
-    def test_browser_redirect_completes_token_exchange(self, tmp_path, monkeypatch, client_id):
+    @pytest.mark.asyncio
+    async def test_browser_redirect_completes_token_exchange(
+        self, tmp_path, monkeypatch, client_id
+    ):
         import threading
         from urllib.request import urlopen
 
@@ -2405,7 +2408,7 @@ class TestBrowserCallbackEndToEnd:
         monkeypatch.setattr(mcp2cli.webbrowser, "open", _browser)
         token_forms = []
         try:
-            final = _drive_auth_flow(provider, _fake_authorization_server(token_forms))
+            final = await _drive_auth_flow(provider, _fake_authorization_server(token_forms))
         finally:
             for thread in browsers:
                 thread.join(timeout=5)
