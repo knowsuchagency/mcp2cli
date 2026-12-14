@@ -239,6 +239,59 @@ class TestBuildSelectionSet:
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Composite return types that yield no automatic selection
+# ---------------------------------------------------------------------------
+
+
+def _named(kind, name):
+    return {"kind": kind, "name": name, "ofType": None}
+
+
+_COMPOSITE_SCHEMA = {
+    "queryType": {"name": "Query"},
+    "mutationType": None,
+    "types": [
+        {
+            "kind": "OBJECT",
+            "name": "Query",
+            "fields": [
+                {"name": "search", "args": [],
+                 "type": {"kind": "LIST", "name": None,
+                          "ofType": _named("UNION", "SearchResult")}},
+                {"name": "viewer", "args": [], "type": _named("OBJECT", "Viewer")},
+                {"name": "count", "args": [], "type": _named("SCALAR", "Int")},
+            ],
+        },
+        {"kind": "UNION", "name": "SearchResult", "fields": None},
+        # Every field is an object nested past the default depth.
+        {"kind": "OBJECT", "name": "Viewer",
+         "fields": [{"name": "org", "args": [], "type": _named("OBJECT", "Org")}]},
+        {"kind": "OBJECT", "name": "Org",
+         "fields": [{"name": "owner", "args": [], "type": _named("OBJECT", "Viewer")}]},
+        {"kind": "SCALAR", "name": "Int"},
+    ],
+}
+
+
+class TestCompositeSelectionFallback:
+    def _document(self, name):
+        cmds = {c.name: c for c in mcp2cli.extract_graphql_commands(_COMPOSITE_SCHEMA)}
+        document, _, _ = mcp2cli._build_graphql_document(
+            cmds[name], argparse.Namespace(), _COMPOSITE_SCHEMA
+        )
+        return document
+
+    def test_union_return_selects_typename(self):
+        assert self._document("search") == "query { search { __typename } }"
+
+    def test_object_with_only_deep_object_fields_selects_typename(self):
+        assert self._document("viewer") == "query { viewer { __typename } }"
+
+    def test_scalar_return_has_no_selection(self):
+        assert "count {" not in self._document("count")
+
+
 class TestExtractGraphQLCommands:
     def test_extract_commands(self, graphql_schema):
         commands = mcp2cli.extract_graphql_commands(graphql_schema)
@@ -292,7 +345,7 @@ def _run(args, input_data=None, env=None):
     result = subprocess.run(
         cmd,
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8",
         timeout=30,
         input=input_data,
         env=env,
@@ -313,6 +366,13 @@ class TestGraphQLIntegration:
         data = json.loads(r.stdout)
         assert isinstance(data, list)
         assert len(data) >= 2
+        assert data[0]["name"] == "Alice"
+
+    def test_head_limits_list_output(self, graphql_server):
+        r = _run(["--graphql", graphql_server, "--head", "1", "users"])
+        assert r.returncode == 0, r.stderr
+        data = json.loads(r.stdout)
+        assert len(data) == 1
         assert data[0]["name"] == "Alice"
 
     def test_query_user_by_id(self, graphql_server):
@@ -536,3 +596,93 @@ class TestGraphQLNameCollisions:
         )
         assert field_name == "get_user"
         assert document.startswith("mutation {")
+
+
+# ---------------------------------------------------------------------------
+# Error responses
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def canned_graphql():
+    """A GraphQL endpoint that answers every request with one fixed response."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    response: dict = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            body = json.dumps(response).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/graphql", response
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+class TestGraphQLErrors:
+    def _execute(self, url, graphql_schema):
+        commands = mcp2cli.extract_graphql_commands(graphql_schema)
+        cmd = next(c for c in commands if c.name == "user")
+        args = argparse.Namespace(id="404", stdin=False, req_json=None)
+        mcp2cli.execute_graphql(args, cmd, url, graphql_schema, [], False, False)
+
+    def test_field_error_with_null_field_exits_nonzero(
+        self, canned_graphql, graphql_schema, capsys
+    ):
+        url, response = canned_graphql
+        response.update(
+            {
+                "data": {"user": None},
+                "errors": [{"message": "user not found", "path": ["user"]}],
+            }
+        )
+        with pytest.raises(SystemExit) as exc:
+            self._execute(url, graphql_schema)
+        assert exc.value.code == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "GraphQL error: user not found" in captured.err
+
+    def test_partial_data_with_errors_is_still_printed(
+        self, canned_graphql, graphql_schema, capsys
+    ):
+        url, response = canned_graphql
+        response.update(
+            {
+                "data": {"user": {"id": "1", "name": "Alice", "address": None}},
+                "errors": [{"message": "address unavailable", "path": ["user", "address"]}],
+            }
+        )
+        self._execute(url, graphql_schema)
+        out = json.loads(capsys.readouterr().out)
+        assert out["data"]["user"]["name"] == "Alice"
+        assert out["errors"][0]["message"] == "address unavailable"
+
+    @pytest.mark.parametrize("errors", [None, []])
+    def test_null_field_without_errors_is_not_a_failure(
+        self, canned_graphql, graphql_schema, capsys, errors
+    ):
+        # A null root field is a valid "not found" answer; only a non-empty
+        # errors list marks the call as failed.
+        url, response = canned_graphql
+        response.update({"data": {"user": None}, "errors": errors})
+        self._execute(url, graphql_schema)
+        captured = capsys.readouterr()
+        assert json.loads(captured.out) is None
+        assert captured.err == ""
