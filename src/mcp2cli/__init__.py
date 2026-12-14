@@ -26,16 +26,21 @@ import tempfile
 import threading
 import time
 import webbrowser
-from contextlib import asynccontextmanager, suppress
+from collections.abc import Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from datetime import datetime, timezone
 
 import anyio
 import httpx
+
+if TYPE_CHECKING:
+    from mcp.shared.auth import OAuthToken
 
 IS_WINDOWS = os.name == "nt"
 
@@ -1098,6 +1103,7 @@ class FileTokenStorage:
         self._tokens_meta_path = self._dir / "tokens_meta.json"
         self._client_path = self._dir / "client.json"
         self._discovery_path = self._dir / "discovery.json"
+        self._refreshing: OAuthToken | None = None
 
     async def get_tokens(self):
         from mcp.shared.auth import OAuthToken
@@ -1110,7 +1116,21 @@ class FileTokenStorage:
         except Exception:
             return None
 
-    async def set_tokens(self, tokens) -> None:
+    @contextmanager
+    def refreshing(self, current: OAuthToken | None) -> Iterator[None]:
+        """Limit carry-forward to the SDK's refresh grant, even on failure."""
+        self._refreshing = current
+        try:
+            yield
+        finally:
+            self._refreshing = None
+
+    async def set_tokens(self, tokens: OAuthToken) -> None:
+        # SDK v1 passes its current_tokens object here without carrying
+        # forward an omitted refresh token (RFC 6749 §6, issue #58). Complete
+        # it before the atomic replace so memory and disk agree on first write.
+        if self._refreshing is not None and not tokens.refresh_token:
+            tokens.refresh_token = self._refreshing.refresh_token
         _write_private_file(self._tokens_path, tokens.model_dump_json())
         # Persist an absolute expiry timestamp so we can detect on a
         # later process start that the access token has expired.
@@ -1586,17 +1606,9 @@ def build_oauth_provider(
             return error in ("invalid_client", "invalid_grant", "unauthorized_client")
 
         async def _handle_refresh_response(self, response) -> bool:
-            # Issue #58: RFC 6749 §5.1 permits a refresh response to omit
-            # refresh_token, in which case the previously issued one stays
-            # valid. The upstream SDK replaces current_tokens wholesale, so
-            # refresh_token becomes None and every later refresh fails for
-            # the lack of one. Remember the old token to carry it forward.
-            old_refresh_token = (
-                self.context.current_tokens.refresh_token
-                if self.context.current_tokens
-                else None
-            )
-            ok = await super()._handle_refresh_response(response)
+            # Each provider owns its storage and the SDK serializes grants.
+            with storage.refreshing(self.context.current_tokens):
+                ok = await super()._handle_refresh_response(response)
             if not ok:
                 # Refresh failed. Only when the token endpoint *definitively*
                 # rejects us (invalid_client / invalid_grant) do we wipe the
@@ -1611,20 +1623,8 @@ def build_oauth_provider(
                 # retry the refresh.
                 if await self._refresh_failure_is_definitive(response):
                     self.context.client_info = None
-                    storage = self.context.storage
-                    if isinstance(storage, FileTokenStorage):
-                        storage.clear_client_info()
-                        storage.clear_tokens()
-                return ok
-            # Carry the prior refresh token forward when the server did not
-            # issue a new one, then re-persist so it survives a restart.
-            tokens = self.context.current_tokens
-            if tokens is not None and not tokens.refresh_token and old_refresh_token:
-                tokens = tokens.model_copy(update={"refresh_token": old_refresh_token})
-                self.context.current_tokens = tokens
-                storage = self.context.storage
-                if isinstance(storage, FileTokenStorage):
-                    await storage.set_tokens(tokens)
+                    storage.clear_client_info()
+                    storage.clear_tokens()
             return ok
 
     _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
