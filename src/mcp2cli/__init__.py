@@ -1947,6 +1947,148 @@ def resolve_refs(spec: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# OpenAPI: Swagger 2.0
+# ---------------------------------------------------------------------------
+
+# collectionFormat -> (style, explode). csv is the Swagger 2.0 default, where
+# OpenAPI 3 query arrays default to one parameter per item ("multi").
+_SWAGGER2_COLLECTION_FORMATS = {
+    "csv": ("form", False),
+    "ssv": ("spaceDelimited", False),
+    "pipes": ("pipeDelimited", False),
+    "multi": ("form", True),
+}
+_SWAGGER2_PARAM_KEYS = (
+    "name", "in", "description", "required", "collectionFormat", "allowEmptyValue",
+)
+
+
+def _swagger2_param_schema(param: dict) -> dict:
+    """The schema of a non-body parameter, which Swagger 2.0 writes inline
+    (``type``, ``items``, ``enum``, ...) next to ``name`` and ``in``."""
+    schema = {k: v for k, v in param.items() if k not in _SWAGGER2_PARAM_KEYS}
+    if schema.get("type") == "file":
+        schema.update(type="string", format="binary")
+    return schema
+
+
+def _swagger2_array_style(param: dict) -> dict:
+    if param.get("type") != "array":
+        return {}
+    style, explode = _SWAGGER2_COLLECTION_FORMATS.get(
+        param.get("collectionFormat"), _SWAGGER2_COLLECTION_FORMATS["csv"]
+    )
+    return {"style": style, "explode": explode}
+
+
+def _swagger2_operation(operation: dict, shared_params, global_consumes) -> dict:
+    """Rewrite one operation: inline parameter types move under ``schema``,
+    and the ``body`` or ``formData`` parameters become the ``requestBody``."""
+    out = {k: v for k, v in operation.items() if k not in ("parameters", "consumes")}
+    consumes = operation.get("consumes") or global_consumes
+    if not isinstance(consumes, list):
+        consumes = []
+    parameters: list[dict] = []
+    form_fields: list[dict] = []
+    body = None
+    for param in _merge_openapi_parameters(shared_params, operation.get("parameters")):
+        location = param.get("in")
+        if location == "body":
+            body = param
+        elif location == "formData":
+            form_fields.append(param)
+        else:
+            converted = {
+                k: param[k] for k in ("name", "in", "description", "required") if k in param
+            }
+            converted["schema"] = _swagger2_param_schema(param)
+            if location == "query":
+                converted.update(_swagger2_array_style(param))
+            parameters.append(converted)
+    out["parameters"] = parameters
+
+    multipart, urlencoded = "multipart/form-data", "application/x-www-form-urlencoded"
+    if body is not None:
+        media_types = [
+            t for t in consumes if t not in (multipart, urlencoded)
+        ] or ["application/json"]
+        schema = body.get("schema") or {}
+        out["requestBody"] = {"content": {t: {"schema": schema} for t in media_types}}
+    elif form_fields:
+        properties = {}
+        encoding = {}
+        for param in form_fields:
+            schema = _swagger2_param_schema(param)
+            if param.get("description"):
+                schema["description"] = param["description"]
+            properties[param["name"]] = schema
+            style = _swagger2_array_style(param)
+            if style:
+                encoding[param["name"]] = style
+        schema = {"type": "object", "properties": properties}
+        required = [p["name"] for p in form_fields if p.get("required")]
+        if required:
+            schema["required"] = required
+        # A file can only travel as multipart; otherwise urlencoded is the
+        # default unless the operation consumes multipart alone.
+        has_file = any(p.get("type") == "file" for p in form_fields)
+        if has_file or (multipart in consumes and urlencoded not in consumes):
+            out["requestBody"] = {"content": {multipart: {"schema": schema}}}
+        else:
+            out["requestBody"] = {
+                "content": {urlencoded: {"schema": schema, "encoding": encoding}}
+            }
+    return out
+
+
+def _swagger2_to_openapi3(spec: dict, default_scheme: str = "https") -> dict:
+    """Rewrite a Swagger 2.0 document into the OpenAPI 3 shape read here.
+
+    Swagger 2.0 keeps the base URL in ``host``/``basePath``/``schemes``,
+    parameter types next to the parameter rather than under ``schema``, and
+    the request body as ``in: body`` or ``in: formData`` parameters. Only what
+    commands are built from is converted; ``$ref``s are expected to be
+    resolved already. Anything that is not Swagger 2.0 is returned as it is,
+    so this is safe to apply to a document more than once.
+    """
+    if not str(spec.get("swagger", "")).startswith("2"):
+        return spec
+    dropped = ("swagger", "host", "basePath", "schemes", "consumes", "paths")
+    out = {k: v for k, v in spec.items() if k not in dropped}
+    out["openapi"] = "3.0.3"
+
+    host = spec.get("host")
+    base_path = spec.get("basePath") or ""
+    if base_path and not base_path.startswith("/"):
+        base_path = "/" + base_path
+    if host:
+        # Without `schemes`, Swagger 2.0 means the scheme the spec was served
+        # with, which the caller passes as *default_scheme*.
+        schemes = spec.get("schemes") or []
+        scheme = next((s for s in ("https", "http") if s in schemes), default_scheme)
+        out["servers"] = [{"url": f"{scheme}://{host}{base_path}"}]
+    elif base_path:
+        # No host means the one that served the spec: leave a relative URL.
+        out["servers"] = [{"url": base_path}]
+
+    paths = {}
+    for path, item in (spec.get("paths") or {}).items():
+        if not isinstance(item, dict):
+            paths[path] = item
+            continue
+        shared_params = item.get("parameters")
+        paths[path] = {
+            key: _swagger2_operation(value, shared_params, spec.get("consumes"))
+            if key in _HTTP_METHODS and isinstance(value, dict)
+            else value
+            for key, value in item.items()
+            if key != "parameters"
+        }
+    out["paths"] = paths
+    return out
+
+
+# ---------------------------------------------------------------------------
 # OpenAPI: spec loading
 # ---------------------------------------------------------------------------
 
@@ -1960,6 +2102,8 @@ def load_openapi_spec(
     oauth_provider: "httpx.Auth | None" = None,
 ) -> dict:
     is_url = source.startswith("http://") or source.startswith("https://")
+    # What a Swagger 2.0 spec without `schemes` means by its own scheme.
+    source_scheme = source.split(":", 1)[0] if is_url else "https"
 
     if is_url:
         key = cache_key or cache_key_for({
@@ -1969,7 +2113,9 @@ def load_openapi_spec(
         if not refresh:
             cached = load_cached(key, ttl)
             if cached is not None:
-                return cached
+                # A no-op unless the entry was cached before Swagger 2.0
+                # documents were converted.
+                return _swagger2_to_openapi3(cached, source_scheme)
 
         headers = dict(auth_headers)
         resp = _http_request(
@@ -2000,7 +2146,7 @@ def load_openapi_spec(
         print("Error: spec must contain 'paths'", file=sys.stderr)
         sys.exit(1)
 
-    spec = resolve_refs(spec)
+    spec = _swagger2_to_openapi3(resolve_refs(spec), source_scheme)
 
     if is_url:
         save_cache(key, spec)
@@ -6403,7 +6549,9 @@ def _handle_openapi_mode(
                     base_url = origin + base_url
                 else:
                     base_url = origin
-            elif not base_url:
+            else:
+                # No server URL, or a relative one with no origin to resolve
+                # it against, because the spec came from a local file.
                 print(
                     "Error: cannot determine base URL. Use --base-url.", file=sys.stderr
                 )
