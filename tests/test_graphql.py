@@ -292,6 +292,104 @@ class TestCompositeSelectionFallback:
         assert "count {" not in self._document("count")
 
 
+# ---------------------------------------------------------------------------
+# Fields that cannot be selected without arguments
+# ---------------------------------------------------------------------------
+
+
+def _non_null(type_ref):
+    return {"kind": "NON_NULL", "name": None, "ofType": type_ref}
+
+
+def _arg(name, type_ref, default=None):
+    return {"name": name, "type": type_ref, "defaultValue": default}
+
+
+def _field(name, type_ref, *args):
+    return {"name": name, "args": list(args), "type": type_ref}
+
+
+_STRING = _named("SCALAR", "String")
+_INT = _named("SCALAR", "Int")
+
+_REQUIRED_ARGS_SCHEMA = {
+    "queryType": {"name": "Query"},
+    "mutationType": None,
+    "types": [
+        {
+            "kind": "OBJECT",
+            "name": "Query",
+            "fields": [
+                _field("repository", _named("OBJECT", "Repository"),
+                       _arg("name", _non_null(_STRING))),
+                _field("lookup", _named("OBJECT", "Lookup")),
+            ],
+        },
+        {
+            "kind": "OBJECT",
+            "name": "Repository",
+            "fields": [
+                _field("id", _non_null(_named("SCALAR", "ID"))),
+                # Scalar and object fields whose argument has to be supplied.
+                _field("shortDescription", _STRING, _arg("limit", _non_null(_INT))),
+                _field("issue", _named("OBJECT", "Issue"),
+                       _arg("number", _non_null(_INT))),
+                _field("pinned", {"kind": "LIST", "name": None,
+                                  "ofType": _named("OBJECT", "Issue")},
+                       _arg("ids", _non_null({"kind": "LIST", "name": None,
+                                              "ofType": _STRING}))),
+                # Optional, or required with a default: selectable as they are.
+                _field("avatarUrl", _STRING, _arg("size", _INT)),
+                _field("summary", _STRING, _arg("limit", _non_null(_INT), "200")),
+                _field("issues", {"kind": "LIST", "name": None,
+                                  "ofType": _named("OBJECT", "Issue")},
+                       _arg("first", _INT)),
+                _field("owner", _named("OBJECT", "User")),
+            ],
+        },
+        {
+            "kind": "OBJECT",
+            "name": "Issue",
+            "fields": [_field("title", _STRING)],
+        },
+        {
+            "kind": "OBJECT",
+            "name": "User",
+            "fields": [
+                _field("login", _STRING),
+                _field("isFollowing", _named("SCALAR", "Boolean"),
+                       _arg("login", _non_null(_STRING))),
+            ],
+        },
+        {
+            "kind": "OBJECT",
+            "name": "Lookup",
+            "fields": [_field("byId", _STRING, _arg("id", _non_null(_STRING)))],
+        },
+    ],
+}
+
+
+class TestSelectionSkipsFieldsWithRequiredArgs:
+    def _document(self, command, **values):
+        cmds = {c.name: c for c in mcp2cli.extract_graphql_commands(_REQUIRED_ARGS_SCHEMA)}
+        document, _, _ = mcp2cli._build_graphql_document(
+            cmds[command], argparse.Namespace(**values), _REQUIRED_ARGS_SCHEMA
+        )
+        return document
+
+    def test_fields_with_required_args_are_left_out(self):
+        # shortDescription, issue and pinned would be rejected by the server
+        # ("argument ... is required"), failing the whole query.
+        assert self._document("repository", name="mcp2cli") == (
+            "query($name: String!) { repository(name: $name) "
+            "{ id avatarUrl summary issues { title } owner { login } } }"
+        )
+
+    def test_object_left_with_no_fields_selects_typename(self):
+        assert self._document("lookup") == "query { lookup { __typename } }"
+
+
 class TestExtractGraphQLCommands:
     def test_extract_commands(self, graphql_schema):
         commands = mcp2cli.extract_graphql_commands(graphql_schema)
