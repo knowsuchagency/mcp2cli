@@ -9,6 +9,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from mcp2cli import CommandDef, ParamDef, _serialize_openapi_query_params
+
 
 @pytest.fixture
 def query_endpoint():
@@ -252,3 +254,92 @@ def test_query_object_wire_values(tmp_path, query_endpoint, serialization, value
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["raw_query"] == raw_query
+
+
+def test_query_array_exploded_items_match_query_atom_rules():
+    cmd = CommandDef(
+        name="items",
+        description="",
+        method="get",
+        path="/items",
+        params=[
+            ParamDef(
+                name="tags",
+                original_name="tags",
+                python_type=str,
+                required=False,
+                description="",
+                location="query",
+                schema={"type": "array", "items": {}},
+                style="form",
+                explode=True,
+            ),
+            ParamDef(
+                name="flat",
+                original_name="flat",
+                python_type=str,
+                required=False,
+                description="",
+                location="query",
+                schema={"type": "array", "items": {}},
+                style="form",
+                explode=False,
+            ),
+        ],
+    )
+    assert (
+        _serialize_openapi_query_params(cmd, {"tags": ["a", None, {"k": 1}, True]})
+        == "tags=a&tags=%7B%22k%22%3A1%7D&tags=true"
+    )
+    assert (
+        _serialize_openapi_query_params(cmd, {"flat": ["a", None, {"k": 1}, False]})
+        == "flat=a,%7B%22k%22%3A1%7D,false"
+    )
+    assert _serialize_openapi_query_params(cmd, {"tags": []}) == ""
+    assert _serialize_openapi_query_params(cmd, {"tags": [None]}) == ""
+
+
+def test_empty_serialized_query_params_do_not_leave_trailing_ampersand(tmp_path, query_endpoint):
+    spec = {
+        "openapi": "3.0.4",
+        "info": {"title": "Fixed query", "version": "1"},
+        "servers": [{"url": query_endpoint}],
+        "paths": {
+            "/items?kind=widget": {
+                "get": {
+                    "operationId": "listWidgets",
+                    "parameters": [
+                        {
+                            "name": "tags",
+                            "in": "query",
+                            "explode": True,
+                            "schema": {"type": "array", "items": {}},
+                        }
+                    ],
+                    "responses": {"200": {"description": "Observed query parameters"}},
+                },
+            },
+        },
+    }
+    spec_path = tmp_path / "openapi.json"
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "mcp2cli",
+            "--spec",
+            str(spec_path),
+            "--json",
+            "list-widgets",
+            "--tags",
+            "[]",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["raw_query"] == "kind=widget"
+
