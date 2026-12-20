@@ -31,7 +31,7 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from datetime import datetime, timezone
@@ -1304,6 +1304,20 @@ class OAuthCallbackPortInUseError(RuntimeError):
     """
 
 
+class OAuthLoginRequiredError(RuntimeError):
+    """A login is needed, but this invocation may not run one.
+
+    Raised instead of opening a browser and waiting for a callback nobody can
+    deliver (an agent, a script, CI). The message names the command to run.
+    """
+
+    exit_code = 3
+
+
+class OAuthLoginNotCompletedError(RuntimeError):
+    """``--auth-login`` finished without the server accepting a stored login."""
+
+
 class _CallbackHTTPServer(HTTPServer):
     """The loopback listener that receives one OAuth redirect.
 
@@ -1449,6 +1463,8 @@ def build_oauth_provider(
     redirect_uri: str | None = None,
     flow: str = "auto",
     manual_callback: bool = False,
+    interactive: bool = True,
+    login_hint: str | None = None,
 ) -> "httpx.Auth":
     """Build an OAuth provider for HTTP connections.
 
@@ -1476,6 +1492,11 @@ def build_oauth_provider(
     manual_callback skips the local callback server entirely and reads the
     redirect URL from stdin instead, for hosts where the browser runs on a
     different machine (issue #71).
+
+    interactive=False forbids a browser login: when one is needed the
+    request fails at once with OAuthLoginRequiredError, whose message tells
+    the user to run ``login_hint``. Stored tokens are still used and
+    refreshed. The client-credentials grant never needs a user.
     """
     use_client_credentials = (
         flow == "client_credentials"
@@ -1588,15 +1609,21 @@ def build_oauth_provider(
                 try:
                     while True:
                         response = yield outgoing
-                        if outgoing is request and not port and (
-                            response.status_code == 401
-                            or (
-                                response.status_code == 403
-                                and extract_field_from_www_auth(response, "error")
-                                == "insufficient_scope"
-                            )
+                        step_up = (
+                            response.status_code == 403
+                            and extract_field_from_www_auth(response, "error")
+                            == "insufficient_scope"
+                        )
+                        if outgoing is request and (
+                            response.status_code == 401 or step_up
                         ):
-                            self._prepare_redirect()
+                            if not interactive:
+                                # Only a refresh can still avoid a login, and
+                                # a refresh cannot widen the scope.
+                                if step_up or not self.context.can_refresh_token():
+                                    raise self._login_required()
+                            elif not port:
+                                self._prepare_redirect()
                         outgoing = await flow.asend(response)
                 except StopAsyncIteration:
                     return
@@ -1605,6 +1632,20 @@ def build_oauth_provider(
                     if server is not None:
                         server.server_close()
                         server = None
+
+        def _login_required(self) -> OAuthLoginRequiredError:
+            hint = f" Run: {login_hint}" if login_hint else ""
+            return OAuthLoginRequiredError(
+                f"login required for {server_url}.{hint}"
+            )
+
+        async def _perform_authorization_code_grant(self):
+            # Backstop for paths that reach the authorization request after
+            # the checks above (a refresh the server rejected): no browser,
+            # no listener, no 5-minute wait for a callback.
+            if not interactive:
+                raise self._login_required()
+            return await super()._perform_authorization_code_grant()
 
         def _prepare_redirect(self) -> None:
             nonlocal port, server
@@ -4377,18 +4418,38 @@ async def _streamable_then_sse(via_streamable, via_sse):
 
     try:
         return await via_streamable(_mark_connected)
-    except Exception:
-        if connected:
+    except Exception as exc:
+        # A required login is about the server, not the transport.
+        if connected or _login_required_leaf(exc) is not None:
             raise
     return await via_sse()
 
 
+def _login_required_leaf(exc: BaseException) -> OAuthLoginRequiredError | None:
+    """The OAuthLoginRequiredError inside ``exc`` (or its groups), if any."""
+    for leaf in _exc_leaves(exc):
+        if isinstance(leaf, OAuthLoginRequiredError):
+            return leaf
+    return None
+
+
+def _exit_login_required(err: OAuthLoginRequiredError) -> NoReturn:
+    print(f"Error: {err}", file=sys.stderr)
+    sys.exit(err.exit_code)
+
+
 def _run_mcp_clean(fn, source: str):
-    """Run an MCP coroutine, reporting failures as one clean error line.
+    """Run an MCP coroutine, reporting failures as one clean error line."""
+    return _run_clean(fn, f"cannot use MCP server at {source}")
+
+
+def _run_clean(fn, failure: str):
+    """Run a coroutine, reporting failures as one ``Error: {failure}: ...`` line.
 
     Transport failures (bad URL, refused connection, 401/403) otherwise reach
     the terminal as a multi-level anyio ExceptionGroup traceback with the
     actual cause buried at the bottom. Set MCP2CLI_DEBUG=1 for the traceback.
+    A required login is reported on its own line with its own exit code.
     """
     try:
         return anyio.run(_quiet_windows_resets(fn))
@@ -4400,6 +4461,9 @@ def _run_mcp_clean(fn, source: str):
         leaves = _exc_leaves(exc)
         if len(leaves) == 1 and isinstance(leaves[0], (SystemExit, KeyboardInterrupt)):
             raise leaves[0]
+        login = _login_required_leaf(exc)
+        if login is not None:
+            _exit_login_required(login)
         if os.environ.get("MCP2CLI_DEBUG"):
             raise
         message = _exc_message(exc)
@@ -4416,7 +4480,7 @@ def _run_mcp_clean(fn, source: str):
             )
         else:
             hint = ""
-        print(f"Error: cannot use MCP server at {source}: {message}{hint}", file=sys.stderr)
+        print(f"Error: {failure}: {message}{hint}", file=sys.stderr)
         sys.exit(1)
 
 
@@ -5965,15 +6029,19 @@ def _split_at_subcommand(
 
 def main():
     _ensure_utf8_output()
-    if len(sys.argv) > 1:
-        first = sys.argv[1]
-        if first == "bake":
-            _handle_bake(sys.argv[2:])
-            return
-        if first.startswith("@"):
-            _run_baked(first[1:], sys.argv[2:])
-            return
-    _main_impl(sys.argv[1:])
+    try:
+        if len(sys.argv) > 1:
+            first = sys.argv[1]
+            if first == "bake":
+                _handle_bake(sys.argv[2:])
+                return
+            if first.startswith("@"):
+                _run_baked(first[1:], sys.argv[2:])
+                return
+        _main_impl(sys.argv[1:])
+    except OAuthLoginRequiredError as err:
+        # OpenAPI and GraphQL requests raise it outside _run_clean.
+        _exit_login_required(err)
 
 
 def _build_main_parser() -> argparse.ArgumentParser:
@@ -6179,6 +6247,13 @@ def _build_main_parser() -> argparse.ArgumentParser:
              "the redirect URL back from stdin. For hosts with no reachable browser, "
              "e.g. a VPS over SSH.",
     )
+    pre.add_argument(
+        "--auth-login",
+        action="store_true",
+        help="Log in to the OAuth server now, even without a terminal, and exit. "
+             "Without it, a call that is not run from a terminal never opens a "
+             "browser: when a login is needed it fails with exit code 3.",
+    )
     # Resource flags
     pre.add_argument(
         "--list-resources", action="store_true", help="List available resources"
@@ -6249,15 +6324,89 @@ def _validate_source_modes(pre_args, pre, remaining) -> None:
         sys.exit(1)
 
 
-def _setup_oauth(pre_args):
+def _oauth_enabled(pre_args) -> bool:
+    return bool(
+        pre_args.oauth or pre_args.oauth_client_id or pre_args.oauth_client_secret
+    )
+
+
+def _is_interactive(pre_args) -> bool:
+    """Whether a login may open a browser or prompt on this invocation.
+
+    Only when asked for explicitly, or when a user is at the terminal: an
+    agent, a script or CI could never complete the login, and would wait
+    five minutes for a callback before failing.
+    """
+    return bool(
+        pre_args.auth_login
+        or pre_args.oauth_manual_callback
+        or (sys.stdin.isatty() and sys.stderr.isatty())
+    )
+
+
+def _is_secret_reference(value: str) -> bool:
+    """``env:`` and ``file:`` values name where a secret lives; they may be shown."""
+    return value.startswith(("env:", "file:"))
+
+
+def _login_hint(pre_args, bake_name: str | None) -> str:
+    """The command that logs in for this invocation's server and client.
+
+    A wrapper sets MCP2CLI_COMMAND to the name it was invoked as, so the hint
+    names the command the user actually runs. A literal client secret is
+    never echoed.
+    """
+    wrapper = os.environ.get("MCP2CLI_COMMAND")
+    if wrapper:
+        return f"{wrapper} --auth-login"
+    if bake_name is not None:
+        return f"mcp2cli @{bake_name} --auth-login"
+    argv = ["mcp2cli"]
+    if pre_args.mcp:
+        argv += ["--mcp", pre_args.mcp]
+    elif pre_args.graphql:
+        argv += ["--graphql", pre_args.graphql]
+    elif pre_args.spec:
+        argv += ["--spec", pre_args.spec]
+        if pre_args.base_url:
+            argv += ["--base-url", pre_args.base_url]
+    argv.append("--oauth")
+    if pre_args.oauth_client_id:
+        argv += ["--oauth-client-id", pre_args.oauth_client_id]
+    secret = pre_args.oauth_client_secret
+    if secret:
+        if not _is_secret_reference(secret):
+            secret = "<client-secret>"
+        argv += ["--oauth-client-secret", secret]
+    if pre_args.oauth_scope:
+        argv += ["--oauth-scope", pre_args.oauth_scope]
+    if pre_args.oauth_redirect_uri:
+        argv += ["--oauth-redirect-uri", pre_args.oauth_redirect_uri]
+    if pre_args.oauth_flow != "auto":
+        argv += ["--oauth-flow", pre_args.oauth_flow]
+    if pre_args.oauth_manual_callback:
+        argv.append("--oauth-manual-callback")
+    argv.append("--auth-login")
+    return shlex.join(argv)
+
+
+def _oauth_server_url(pre_args) -> str | None:
+    """The URL OAuth discovery starts from for this invocation's source."""
+    server_url = pre_args.mcp or pre_args.graphql
+    if not server_url and pre_args.spec:
+        if pre_args.spec.startswith("http"):
+            server_url = pre_args.spec
+        else:
+            server_url = pre_args.base_url
+    return server_url
+
+
+def _setup_oauth(pre_args, bake_name: str | None = None):
     """Build OAuth provider if --oauth flags are present.
 
     Returns oauth_provider or None.  Exits on invalid flag combinations.
     """
-    use_oauth = (
-        pre_args.oauth or pre_args.oauth_client_id or pre_args.oauth_client_secret
-    )
-    if not use_oauth:
+    if not _oauth_enabled(pre_args):
         return None
 
     if pre_args.oauth_client_secret and not pre_args.oauth_client_id:
@@ -6271,13 +6420,7 @@ def _setup_oauth(pre_args):
             "Error: OAuth is not supported with --mcp-stdio", file=sys.stderr
         )
         sys.exit(1)
-    # Determine OAuth server URL for discovery
-    server_url = pre_args.mcp or pre_args.graphql
-    if not server_url and pre_args.spec:
-        if pre_args.spec.startswith("http"):
-            server_url = pre_args.spec
-        else:
-            server_url = pre_args.base_url
+    server_url = _oauth_server_url(pre_args)
     if not server_url:
         print(
             "Error: OAuth requires an HTTP URL (use --base-url with local spec files)",
@@ -6309,7 +6452,70 @@ def _setup_oauth(pre_args):
         redirect_uri=pre_args.oauth_redirect_uri,
         flow=flow,
         manual_callback=getattr(pre_args, "oauth_manual_callback", False),
+        interactive=_is_interactive(pre_args),
+        login_hint=_login_hint(pre_args, bake_name),
     )
+
+
+async def _auth_login_probe(provider, url: str) -> None:
+    """Send one request through *provider*, so a login happens if one is due,
+    and fail unless the server accepted credentials the provider holds.
+
+    A 401 means even a fresh login was refused. For a user's login a token
+    must also be stored afterwards: a server that answers without asking for
+    authorization (a public URL, a 404/405 routed before auth) or fails with
+    a 5xx stored nothing, and the next call would ask for a login again.
+    """
+    from mcp.client.auth.extensions.client_credentials import (
+        ClientCredentialsOAuthProvider,
+    )
+    from mcp.shared._httpx_utils import create_mcp_http_client
+
+    async with create_mcp_http_client(auth=provider) as client:
+        async with client.stream("GET", url) as response:
+            status = response.status_code
+    prefix = f"login for {url} did not complete: the server"
+    if status == 401:
+        raise OAuthLoginNotCompletedError(
+            f"{prefix} still answered HTTP 401 after authorization; check the "
+            "server and the --oauth-* options"
+        )
+    if isinstance(provider, ClientCredentialsOAuthProvider):
+        return
+    stored = await provider.context.storage.get_tokens() is not None
+    if status >= 500:
+        detail = "" if stored else "; nothing was stored"
+        raise OAuthLoginNotCompletedError(f"{prefix} answered HTTP {status}{detail}")
+    if not stored:
+        raise OAuthLoginNotCompletedError(
+            f"{prefix} answered HTTP {status} and did not request authorization; "
+            "nothing was stored"
+        )
+
+
+def _handle_auth_login(pre_args, bake_name: str | None) -> None:
+    """Run --auth-login and exit; a no-op without it."""
+    if not pre_args.auth_login:
+        return
+    if not _oauth_enabled(pre_args):
+        print(
+            "Error: --auth-login requires --oauth or --oauth-client-id",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    provider = _setup_oauth(pre_args, bake_name)
+    url = _oauth_server_url(pre_args)
+
+    async def _login():
+        try:
+            await _auth_login_probe(provider, url)
+        except OAuthLoginNotCompletedError as err:
+            print(f"Error: {err}", file=sys.stderr)
+            sys.exit(1)
+
+    _run_clean(_login, f"cannot log in to {url}")
+    print(f"logged in: {url}", file=sys.stderr)
+    sys.exit(0)
 
 
 def _handle_session_operations(
@@ -6698,7 +6904,9 @@ def _main_impl(argv: list[str], bake_config: BakeConfig | None = None):
             file=sys.stderr,
         )
         sys.exit(1)
-    oauth_provider = _setup_oauth(pre_args)
+    bake_name = bake_config.prog if bake_config is not None else None
+    _handle_auth_login(pre_args, bake_name)
+    oauth_provider = _setup_oauth(pre_args, bake_name)
 
     if _handle_session_operations(
         pre_args, auth_headers, env_vars, remaining, search_pattern

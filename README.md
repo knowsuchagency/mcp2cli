@@ -85,6 +85,35 @@ Each server URL, client ID and grant type has a separate cache. Dynamic registra
 its own entry. Older caches keyed only by URL cannot reliably identify the client that
 received a token, so you may need to sign in once after upgrading.
 
+#### Logging in from agents, scripts and CI
+
+A browser login opens only when someone can complete it: when stdin and stderr are both a
+terminal, or when you ask for it with `--auth-login` or `--oauth-manual-callback`. Anywhere
+else (a coding agent, a script, CI) a call that needs a login does not open a browser or
+wait for a callback. It fails at once with exit code `3` and one line that names the command
+to run:
+
+```text
+Error: login required for https://mcp.example.com/mcp. Run: mcp2cli --mcp https://mcp.example.com/mcp --oauth --auth-login
+```
+
+Stored tokens are used and refreshed as before, so after one login the same calls keep
+working without a terminal until the server ends the grant.
+
+```bash
+# Log in now, from a terminal or not; exits 0 once the server accepted a stored login
+mcp2cli --mcp https://mcp.example.com/mcp --oauth --auth-login
+```
+
+`--auth-login` exits `1` with `login for URL did not complete: ...` when the server still
+answers 401 after authorization, answers without asking for authorization (for example a
+public URL), or fails with a 5xx. Pass the same `--oauth-*` options as your normal calls.
+
+Wrappers can set `MCP2CLI_COMMAND` to the name they were invoked as (for example
+`mcp-jira`); the hint then reads `mcp-jira --auth-login`. A baked tool's hint is
+`mcp2cli @name --auth-login`. A literal `--oauth-client-secret` is never echoed in a hint;
+`env:` and `file:` references are.
+
 #### Headless hosts — no browser on the machine running mcp2cli
 
 The default authorization-code flow starts a callback server on `127.0.0.1`, which only
@@ -431,6 +460,7 @@ Options:
   --oauth-scope SCOPE     OAuth scope(s) to request
   --oauth-manual-callback Print the auth URL and read the redirect from stdin
                           (for hosts with no reachable browser)
+  --auth-login            Log in now, even without a terminal, and exit
   --cache-key KEY         Custom cache key
   --cache-ttl SECONDS     Cache TTL (default: 3600)
   --refresh               Bypass cache

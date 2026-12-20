@@ -70,6 +70,7 @@ Options:
   --oauth-client-id ID    OAuth client ID (supports env:/file: prefixes)
   --oauth-client-secret S OAuth client secret (supports env:/file: prefixes)
   --oauth-scope SCOPE     OAuth scope(s) to request
+  --auth-login            Log in now, even without a terminal, and exit
   --oauth-manual-callback Print the auth URL and read the redirect URL from stdin
                           (headless hosts: VPS over SSH, containers)
   --cache-key KEY         Custom cache key
@@ -141,6 +142,10 @@ mcp2cli --mcp https://mcp.example.com/sse --oauth --oauth-scope "read write" --l
 ```
 
 Tokens are cached in `~/.cache/mcp2cli/oauth/` and refreshed automatically.
+
+Without a terminal, a call that needs a login does not open a browser: it exits
+with code 3 and prints the command to run (`... --auth-login`). Ask the user to
+run that command in a terminal, then retry.
 
 ### Transport selection (MCP HTTP only)
 

@@ -2545,3 +2545,364 @@ class TestBrowserCallbackEndToEnd:
         assert json.loads(storage._client_path.read_text())["redirect_uris"] == [
             redirect_uri
         ]
+
+
+# ---------------------------------------------------------------------------
+# A login nobody can complete fails fast; --auth-login runs one on request
+# ---------------------------------------------------------------------------
+
+AS_URL = "https://as.example.com/mcp"
+LOGIN_HINT = f"mcp2cli --mcp {AS_URL} --oauth --auth-login"
+
+
+class _Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def _no_terminal(monkeypatch):
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    monkeypatch.setattr(sys, "stderr", io.StringIO())
+
+
+def _no_login_side_effects(monkeypatch):
+    """Fail the test on a browser or a callback listener; return the browser log."""
+    opened = []
+    monkeypatch.setattr(mcp2cli.webbrowser, "open", opened.append)
+
+    def no_listener(*args, **kwargs):
+        raise AssertionError("must not bind the OAuth callback listener")
+
+    monkeypatch.setattr(mcp2cli, "_CallbackHTTPServer", no_listener)
+    return opened
+
+
+def _mock_sdk_http(monkeypatch, respond):
+    """Route every request the SDK's HTTP client sends to ``respond``."""
+    from mcp.shared import _httpx_utils
+
+    sdk_httpx = _sdk_httpx()
+    monkeypatch.setattr(
+        _httpx_utils, "create_mcp_http_client",
+        lambda **kwargs: sdk_httpx.AsyncClient(
+            transport=sdk_httpx.MockTransport(respond), **kwargs,
+        ),
+    )
+
+
+def _seed_login(url, *, expired=False, refresh_token="RT"):
+    """Leave the state a completed browser login stores for ``url``."""
+    import anyio
+    from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+
+    storage = mcp2cli.FileTokenStorage(url)
+
+    async def seed():
+        await storage.set_client_info(OAuthClientInformationFull(
+            client_id="dcr-client", redirect_uris=["http://127.0.0.1:19876/callback"],
+        ))
+        await storage.set_tokens(OAuthToken(
+            access_token="OLD", token_type="Bearer",
+            refresh_token=refresh_token, expires_in=3600,
+        ))
+
+    anyio.run(seed)
+    _seed_discovered_issuer(storage, "https://as.example.com")
+    if expired:
+        storage._tokens_meta_path.write_text(json.dumps({"expires_at": 1}))
+    return storage
+
+
+class TestNonInteractiveProvider:
+    """``interactive=False``: stored tokens work, a needed login raises at once."""
+
+    @pytest.fixture(autouse=True)
+    def _oauth_dir(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
+
+    def _build(self, **kwargs):
+        return mcp2cli.build_oauth_provider(
+            AS_URL, interactive=False, login_hint=LOGIN_HINT, **kwargs
+        )
+
+    def test_needed_login_raises_before_discovery_or_registration(self, monkeypatch):
+        import anyio
+
+        opened = _no_login_side_effects(monkeypatch)
+        seen = []
+        server = _fake_authorization_server([])
+
+        def respond(request):
+            seen.append(request.url.path)
+            return server(request)
+
+        with pytest.raises(mcp2cli.OAuthLoginRequiredError) as excinfo:
+            anyio.run(_drive_auth_flow, self._build(), respond)
+
+        assert str(excinfo.value) == f"login required for {AS_URL}. Run: {LOGIN_HINT}"
+        assert seen == ["/mcp"], "no discovery, no registration, no token request"
+        assert opened == []
+
+    def test_scope_step_up_raises_even_with_a_refresh_token(self, monkeypatch):
+        import anyio
+
+        opened = _no_login_side_effects(monkeypatch)
+        _seed_login(AS_URL)
+        seen = []
+
+        def respond(request):
+            seen.append(request.url.path)
+            return _sdk_httpx().Response(
+                403,
+                headers={"WWW-Authenticate": 'Bearer error="insufficient_scope", scope="write"'},
+                request=request,
+            )
+
+        with pytest.raises(mcp2cli.OAuthLoginRequiredError):
+            anyio.run(_drive_auth_flow, self._build(), respond)
+        assert seen == ["/mcp"]
+        assert opened == []
+
+    @pytest.mark.parametrize("expired", [False, True])
+    def test_stored_tokens_still_work(self, monkeypatch, expired):
+        import anyio
+
+        _no_login_side_effects(monkeypatch)
+        _seed_login(AS_URL, expired=expired)
+        token_forms = []
+        server = _fake_authorization_server(token_forms)
+
+        def respond(request):
+            if request.url.path == "/mcp" and "authorization" in request.headers:
+                return _sdk_httpx().Response(200, json={"ok": True}, request=request)
+            return server(request)
+
+        final = anyio.run(_drive_auth_flow, self._build(), respond)
+
+        grants = [form["grant_type"] for form in token_forms]
+        assert grants == (["refresh_token"] if expired else [])
+        expected = "TOKEN-OK" if expired else "OLD"
+        assert final.headers["authorization"] == f"Bearer {expected}"
+
+    def test_rejected_refresh_raises_instead_of_opening_a_browser(self, monkeypatch):
+        import anyio
+
+        opened = _no_login_side_effects(monkeypatch)
+        _seed_login(AS_URL, expired=True)
+        server = _fake_authorization_server([])
+
+        def respond(request):
+            if request.url.path == "/token":
+                return _sdk_httpx().Response(
+                    400, json={"error": "invalid_grant"}, request=request
+                )
+            return server(request)
+
+        with pytest.raises(mcp2cli.OAuthLoginRequiredError):
+            anyio.run(_drive_auth_flow, self._build(), respond)
+        assert opened == []
+
+
+class TestLoginHint:
+    def _args(self, *argv):
+        args, _ = mcp2cli._build_main_parser().parse_known_args(list(argv))
+        return args
+
+    def test_hint_repeats_the_server_and_client_flags(self, monkeypatch):
+        monkeypatch.delenv("MCP2CLI_COMMAND", raising=False)
+        args = self._args(
+            "--spec", "./api.json", "--base-url", "https://api.example.com",
+            "--oauth-client-id", "env:CID", "--oauth-scope", "read write",
+        )
+        assert mcp2cli._login_hint(args, None) == (
+            "mcp2cli --spec ./api.json --base-url https://api.example.com --oauth "
+            "--oauth-client-id env:CID --oauth-scope 'read write' --auth-login"
+        )
+
+    def test_literal_secret_is_never_echoed(self, monkeypatch):
+        monkeypatch.delenv("MCP2CLI_COMMAND", raising=False)
+        args = self._args(
+            "--mcp", AS_URL, "--oauth-client-id", "cid",
+            "--oauth-client-secret", "S3CRET", "--oauth-flow", "authorization_code",
+        )
+        hint = mcp2cli._login_hint(args, None)
+        assert "S3CRET" not in hint
+        assert "--oauth-client-secret '<client-secret>'" in hint
+
+    def test_secret_reference_is_shown(self, monkeypatch):
+        monkeypatch.delenv("MCP2CLI_COMMAND", raising=False)
+        args = self._args(
+            "--mcp", AS_URL, "--oauth-client-id", "cid",
+            "--oauth-client-secret", "file:/run/secret",
+        )
+        assert "--oauth-client-secret file:/run/secret" in mcp2cli._login_hint(args, None)
+
+    def test_wrapper_names_itself(self, monkeypatch):
+        monkeypatch.setenv("MCP2CLI_COMMAND", "mcp-jira")
+        args = self._args("--mcp", AS_URL, "--oauth")
+        assert mcp2cli._login_hint(args, "jira") == "mcp-jira --auth-login"
+
+    def test_baked_tool_names_its_bake(self, monkeypatch):
+        monkeypatch.delenv("MCP2CLI_COMMAND", raising=False)
+        args = self._args("--mcp", AS_URL, "--oauth")
+        assert mcp2cli._login_hint(args, "jira") == "mcp2cli @jira --auth-login"
+
+
+class TestNonInteractiveCLI:
+    """The CLI decides whether a login may be interactive and maps the error."""
+
+    @pytest.fixture(autouse=True)
+    def _dirs(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
+        monkeypatch.setattr(mcp2cli, "CACHE_DIR", tmp_path / "cache")
+        monkeypatch.delenv("MCP2CLI_COMMAND", raising=False)
+
+    def _main(self, monkeypatch, *argv):
+        monkeypatch.setattr(sys, "argv", ["mcp2cli", *argv])
+        with pytest.raises(SystemExit) as excinfo:
+            mcp2cli.main()
+        return excinfo.value.code
+
+    @staticmethod
+    def _unauthorized(seen):
+        def respond(request):
+            seen.append(request.url.path)
+            return _sdk_httpx().Response(
+                401,
+                headers={"WWW-Authenticate": "Bearer"},
+                request=request,
+            )
+
+        return respond
+
+    @pytest.mark.parametrize("source", ["--mcp", "--spec", "--graphql"])
+    def test_no_terminal_fails_with_one_line_and_exit_3(
+        self, monkeypatch, capsys, source
+    ):
+        import time
+
+        _no_terminal(monkeypatch)
+        opened = _no_login_side_effects(monkeypatch)
+        seen = []
+        _mock_sdk_http(monkeypatch, self._unauthorized(seen))
+        url = {
+            "--mcp": AS_URL,
+            "--spec": "https://as.example.com/openapi.json",
+            "--graphql": "https://as.example.com/graphql",
+        }[source]
+
+        started = time.monotonic()
+        code = self._main(monkeypatch, source, url, "--oauth", "--list")
+
+        assert code == 3
+        assert time.monotonic() - started < 10
+        assert sys.stderr.getvalue() == (
+            f"Error: login required for {url}. "
+            f"Run: mcp2cli {source} {url} --oauth --auth-login\n"
+        )
+        assert opened == []
+        assert set(seen) == {mcp2cli.urlparse(url).path}
+
+    def test_terminal_keeps_the_browser_login(self, monkeypatch):
+        monkeypatch.setattr(sys, "stdin", _Terminal())
+        monkeypatch.setattr(sys, "stderr", _Terminal())
+        calls = []
+        monkeypatch.setattr(
+            mcp2cli, "build_oauth_provider", lambda *a, **k: calls.append(k)
+        )
+        args, _ = mcp2cli._build_main_parser().parse_known_args(
+            ["--mcp", AS_URL, "--oauth"]
+        )
+        mcp2cli._setup_oauth(args)
+        assert calls[0]["interactive"] is True
+
+    def test_no_terminal_passes_interactive_false_and_the_hint(self, monkeypatch):
+        _no_terminal(monkeypatch)
+        calls = []
+        monkeypatch.setattr(
+            mcp2cli, "build_oauth_provider", lambda *a, **k: calls.append(k)
+        )
+        args, _ = mcp2cli._build_main_parser().parse_known_args(
+            ["--mcp", AS_URL, "--oauth"]
+        )
+        mcp2cli._setup_oauth(args)
+        assert calls[0]["interactive"] is False
+        assert calls[0]["login_hint"] == LOGIN_HINT
+
+    def test_manual_callback_is_an_explicit_request(self, monkeypatch):
+        _no_terminal(monkeypatch)
+        args, _ = mcp2cli._build_main_parser().parse_known_args(
+            ["--mcp", AS_URL, "--oauth", "--oauth-manual-callback"]
+        )
+        assert mcp2cli._is_interactive(args) is True
+
+    def test_auth_login_logs_in_without_a_terminal(self, monkeypatch):
+        import threading
+        from urllib.request import urlopen
+
+        _no_terminal(monkeypatch)
+        httpx = _sdk_httpx()
+        browsers = []
+
+        def _browser(url):
+            params = httpx.URL(url).params
+            target = f"{params['redirect_uri']}?code=THE-CODE&state={params['state']}"
+            thread = threading.Thread(
+                target=lambda: urlopen(target, timeout=5).read(), daemon=True
+            )
+            thread.start()
+            browsers.append(thread)
+            return True
+
+        monkeypatch.setattr(mcp2cli.webbrowser, "open", _browser)
+        token_forms = []
+        server = _fake_authorization_server(token_forms)
+
+        def respond(request):
+            if request.url.path == "/mcp" and "authorization" in request.headers:
+                return httpx.Response(200, json={"ok": True}, request=request)
+            return server(request)
+
+        _mock_sdk_http(monkeypatch, respond)
+        try:
+            code = self._main(monkeypatch, "--mcp", AS_URL, "--oauth", "--auth-login")
+        finally:
+            for thread in browsers:
+                thread.join(timeout=5)
+
+        assert code == 0
+        assert sys.stderr.getvalue().endswith(f"logged in: {AS_URL}\n")
+        assert len(browsers) == 1
+        assert [form.get("code") for form in token_forms] == ["THE-CODE"]
+        import anyio
+
+        tokens = anyio.run(mcp2cli.FileTokenStorage(AS_URL).get_tokens)
+        assert tokens.access_token == "TOKEN-OK"
+
+    @pytest.mark.parametrize(
+        "status, detail",
+        [
+            (200, "answered HTTP 200 and did not request authorization; nothing was stored"),
+            (503, "answered HTTP 503; nothing was stored"),
+        ],
+    )
+    def test_auth_login_fails_when_nothing_was_stored(
+        self, monkeypatch, status, detail
+    ):
+        _no_terminal(monkeypatch)
+        _mock_sdk_http(
+            monkeypatch,
+            lambda request: _sdk_httpx().Response(status, request=request),
+        )
+        code = self._main(monkeypatch, "--mcp", AS_URL, "--oauth", "--auth-login")
+
+        assert code == 1
+        assert sys.stderr.getvalue() == (
+            f"Error: login for {AS_URL} did not complete: the server {detail}\n"
+        )
+
+    def test_auth_login_requires_oauth(self, monkeypatch):
+        _no_terminal(monkeypatch)
+        code = self._main(monkeypatch, "--mcp", AS_URL, "--auth-login")
+        assert code == 1
+        assert "--auth-login requires --oauth" in sys.stderr.getvalue()
