@@ -252,6 +252,9 @@ echo '{"name": "Fido"}' | mcp2cli --spec ./spec.json create-pet --tag dog --stdi
 
 # Local YAML spec
 mcp2cli --spec ./api.yaml --base-url http://localhost:8000 --list
+
+# Swagger 2.0 specs work the same way
+mcp2cli --spec https://petstore.swagger.io/v2/swagger.json get-pet-by-id --pet-id 1
 ```
 
 ### GraphQL mode
