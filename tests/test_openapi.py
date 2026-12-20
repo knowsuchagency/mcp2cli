@@ -6,14 +6,17 @@ import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
+import httpx
 import pytest
 
 from mcp2cli import (
     CommandDef,
     ParamDef,
     build_argparse,
+    execute_openapi,
     extract_openapi_commands,
     load_openapi_spec,
     _collect_openapi_params,
@@ -545,6 +548,31 @@ class TestCollectMultipartParams:
         _, _, _, body, files = _collect_openapi_params(cmd, args)
         assert files is None
         assert body == {"caption": "hello"}
+
+
+def test_multipart_without_optional_file():
+    spec = _multipart_spec()
+    content = spec["paths"]["/upload"]["post"]["requestBody"]["content"]
+    schema = content["multipart/form-data"]["schema"]
+    schema["required"] = ["caption"]
+    schema["properties"]["tags"] = {"type": "array", "items": {"type": "string"}}
+    cmd, = extract_openapi_commands(spec)
+    parser = build_argparse([cmd], argparse.ArgumentParser(add_help=False))
+    args = parser.parse_args([
+        "upload-image", "--caption", "Demo\r\nphoto", "--tags", '["one", ""]',
+    ])
+
+    with patch.object(httpx.Client, "send", return_value=httpx.Response(200, json={})) as send:
+        execute_openapi(args, cmd, "https://example.org", [], False, False)
+
+    request = send.call_args.args[0]
+    assert request.headers["content-type"].startswith("multipart/form-data; boundary=")
+    body = request.read()
+    assert b"filename=" not in body
+    assert b'name="caption"\r\n\r\nDemo\r\nphoto\r\n' in body
+    assert body.count(b'name="tags"') == 2
+    assert b'name="tags"\r\n\r\none\r\n' in body
+    assert b'name="tags"\r\n\r\n\r\n' in body
 
 
 def _path_level_param_spec():

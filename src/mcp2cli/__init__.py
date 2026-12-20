@@ -975,19 +975,21 @@ def save_cache(key: str, data: dict):
 
 
 def _load_usage() -> dict:
-    """Load the usage tracking file. Returns empty dict on any failure."""
-    if not USAGE_FILE.exists():
-        return {}
+    """Treat missing, unreadable or corrupt usage data as an empty history."""
     try:
-        return json.loads(USAGE_FILE.read_text())
-    except (json.JSONDecodeError, OSError):
+        return json.loads(USAGE_FILE.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
         return {}
 
 
 def _save_usage(data: dict) -> None:
-    """Write usage data. Last-write-wins -- no file locking."""
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    USAGE_FILE.write_text(json.dumps(data, indent=2))
+    """Publish counts atomically. Concurrent updates remain last-write-wins."""
+    payload = json.dumps(data, indent=2)
+    # The command already succeeded. A ranking update must not turn it into
+    # a failure that callers might retry.
+    with suppress(OSError):
+        USAGE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _write_private_file(USAGE_FILE, payload)
 
 
 def record_usage(source_hash: str, tool_name: str) -> None:
@@ -1922,7 +1924,7 @@ def resolve_refs(spec: dict) -> dict:
 
     def _resolve(node, root, seen):
         if isinstance(node, dict):
-            if "$ref" in node:
+            if isinstance(node.get("$ref"), str):
                 ref = node["$ref"]
                 if ref in seen:
                     return node
@@ -2633,12 +2635,24 @@ def graphql_type_to_python(
     return py_type, is_non_null, None
 
 
+def _needs_arguments(field: dict) -> bool:
+    """True when a field has an argument that must be given: a non-null type
+    with no default value."""
+    return any(
+        (arg.get("type") or {}).get("kind") == "NON_NULL"
+        and arg.get("defaultValue") is None
+        for arg in field.get("args") or []
+    )
+
+
 def _build_selection_set(
     type_ref: dict, types_by_name: dict, depth: int = 2, seen: set | None = None
 ) -> str:
     """Auto-generate a GraphQL selection set from a return type.
 
     Depth 2 = scalar fields + one level of nested object scalar fields.
+    Fields that need arguments are left out: the selection passes none, and
+    the server rejects the whole document over one such field.
     """
     if seen is None:
         seen = set()
@@ -2662,6 +2676,8 @@ def _build_selection_set(
     seen = seen | {type_name}
     parts = []
     for f in fields:
+        if _needs_arguments(f):
+            continue
         f_named, _, _ = _unwrap_type(f["type"])
         f_kind = f_named.get("kind", "")
         if f_kind in ("SCALAR", "ENUM"):
@@ -2749,7 +2765,7 @@ def _build_graphql_param(arg: dict, types_by_name: dict) -> ParamDef:
         param_schema["items"] = {"type": item_map.get(item_type_name, "string")}
     elif named_t.get("kind") == "INPUT_OBJECT":
         param_schema["type"] = "object"
-    elif named_t.get("kind") == "ENUM":
+    elif named_t.get("kind") == "ENUM" or named_t.get("name") in ("String", "ID"):
         param_schema["type"] = "string"
 
     arg_desc = arg.get("description") or arg["name"]
@@ -4069,6 +4085,14 @@ def execute_openapi(
     try:
         if files is not None:
             payload = {"data": body, "files": files}
+        elif cmd.content_type == "multipart/form-data" and isinstance(body, dict):
+            # HTTPX URL-encodes data alone. A None filename makes each part a text field.
+            parts = [
+                (name, (None, _form_atom(item) if item is not None else ""))
+                for name, value in body.items()
+                for item in (value if isinstance(value, list) else [value])
+            ]
+            payload = {"files": parts}
         elif is_form:
             payload = {"data": body}
         else:
