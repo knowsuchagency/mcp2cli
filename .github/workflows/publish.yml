@@ -3,86 +3,126 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  test:
+  wheels:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: ports/go/go.sum
+      - uses: astral-sh/setup-uv@v7
+      - name: Require release tag to match the package version
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "v$(uv version --short)"
+      - run: uv lock --check
+      - run: go test -mod=readonly ./...
+        working-directory: ports/go
+        env:
+          CGO_ENABLED: '0'
+      - name: Cross-compile release wheels
+        run: |
+          for platform in manylinux_2_17_{x86_64,aarch64} musllinux_1_2_{x86_64,aarch64} macosx_12_0_{x86_64,arm64} win_{amd64,arm64}; do
+            uv build --wheel -Cplatform="$platform"
+            test -f dist/mcp2cli-*-py3-none-"$platform".whl
+          done
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wheels
+          path: dist/*.whl
+          if-no-files-found: error
+          compression-level: 0
+
+  test:
+    needs: wheels
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.10", "3.13"]
-        # mcp2cli supports both MCP SDK majors (issue #74), so all three are
-        # tested: the declared floor, the latest 1.x, and the latest 2.x.
-        # Testing a single pinned SDK is how the 2.0.0 break reached users
-        # while CI stayed green (issue #68).
-        mcp: ["mcp==1.26.0", "mcp<2", "mcp>=2,<3"]
-    name: test (py${{ matrix.python }}, ${{ matrix.mcp }})
+        os: [ubuntu-latest]
+        python: ['3.10', '3.13']
+        # Exercise the reference SDK floor and latest versions of both majors.
+        mcp: ['mcp==1.26.0', 'mcp<2', 'mcp>=2,<3']
+        include:
+          - {os: windows-latest, python: '3.13', mcp: 'mcp<2'}
+          - {os: windows-latest, python: '3.13', mcp: 'mcp>=2,<3'}
+          - {os: macos-latest, python: '3.13', mcp: 'mcp>=2,<3'}
+          - {os: macos-15-intel, python: '3.13', mcp: 'mcp<2'}
+          - {os: ubuntu-24.04-arm, python: '3.13', mcp: 'mcp>=2,<3'}
+          # The CLI has no Python dependencies. Check the Windows ARM wheel
+          # independently of native extension availability for the test SDK.
+          - {os: windows-11-arm, python: '3.13'}
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: astral-sh/setup-uv@v5
-
-      - run: uv venv --python ${{ matrix.python }}
-
-      # --no-deps, then install the matrix SDK explicitly, so the pin under
-      # test is the one that gets exercised rather than whatever resolves.
-      - run: uv pip install -e . --no-deps
-      - run: uv pip install "${{ matrix.mcp }}" httpx pyyaml pytest pytest-asyncio tiktoken
-
-      # The --toon tests assert real encoder output. Installing the CLI here
-      # puts `toon` on PATH, so they exercise it deterministically instead of
-      # relying on npx fetching the package mid-test: runners ship npx but not
-      # the package, and that implicit download raced _toon_encode's 10s
-      # timeout — 5 matrix jobs won it, 1 lost, so main went red at random.
-      - run: npm install -g @toon-format/cli
-
-      - name: Report resolved versions
-        run: .venv/bin/python -c "import importlib.metadata as m; print('mcp', m.version('mcp'))"
-
-      - run: .venv/bin/python -m pytest -q
-
-  # Path handling, process spawning and the session transport all branch on
-  # the platform, and the POSIX matrix never reaches those branches — the
-  # AF_UNIX-only session code shipped green for exactly that reason. One
-  # Windows job per supported SDK major is enough to catch a regression here;
-  # it does not need the full Python range.
-  windows:
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ["3.13"]
-        mcp: ["mcp<2", "mcp>=2,<3"]
-    name: windows (py${{ matrix.python }}, ${{ matrix.mcp }})
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: astral-sh/setup-uv@v5
-
-      - run: uv venv --python ${{ matrix.python }}
-
-      - run: uv pip install -e . --no-deps
-      - run: uv pip install "${{ matrix.mcp }}" httpx pyyaml pytest pytest-asyncio tiktoken
-
-      - name: Report resolved versions
-        run: .venv/Scripts/python.exe -c "import importlib.metadata as m; print('mcp', m.version('mcp'))"
-
-      # The --toon tests shell out to a Node encoder and say nothing about the
-      # platform; skipping them keeps this job about Windows behaviour.
-      - run: .venv/Scripts/python.exe -m pytest -q -k "not toon"
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: wheels
+          path: dist
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - name: Install with pip before adding any test dependencies
+        run: python -m pip install --no-index --find-links dist mcp2cli
+      - name: Check both entry points and record the installed CLI path
+        shell: python
+        run: |
+          import os, shutil, subprocess, sys
+          from importlib.metadata import distribution
+          from pathlib import Path
+          package = distribution('mcp2cli')
+          assert not package.requires, package.requires
+          binary = Path(shutil.which('mcp2cli')).absolute()
+          for command in ([str(binary)], [sys.executable, '-m', 'mcp2cli']):
+              output = subprocess.check_output([*command, '--version'], text=True)
+              assert output.strip() == 'mcp2cli ' + package.version, output
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
+              print(f'MCP2CLI_BINARY={binary}', file=env)
+      - name: Check musllinux installation on Alpine
+        if: runner.os == 'Linux' && matrix.python == '3.13' && matrix.mcp == 'mcp>=2,<3'
+        run: |
+          docker run --rm -v "$PWD/dist:/wheels:ro" python:3.13-alpine sh -ec '
+            python -m pip install --no-index --find-links /wheels mcp2cli
+            mcp2cli --version
+            python -m mcp2cli --version
+          '
+      - uses: astral-sh/setup-uv@v7
+        if: matrix.mcp
+      - name: Install reference dependencies and the selected SDK
+        if: matrix.mcp
+        shell: python
+        run: |
+          import subprocess, sys
+          subprocess.run(['uv', 'pip', 'install', '--python', sys.executable,
+                          '--group', 'test', '${{ matrix.mcp }}'], check=True)
+      - name: Install TOON without a runtime npx download
+        if: matrix.mcp
+        run: npm install -g @toon-format/cli
+      - name: Run native CLI parity and Python reference unit tests
+        if: matrix.mcp
+        env:
+          PYTHONPATH: src
+        run: python -m pytest -q tests
 
   publish:
-    needs: [test, windows]
-    if: github.event_name == 'push'
+    needs: [wheels, test]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: astral-sh/setup-uv@v5
-
-      - run: uv build
-
-      - run: uv publish
-        env:
-          UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: wheels
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.PYPI_TOKEN }}

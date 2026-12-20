@@ -5,7 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
+from conftest import CLI
 
 from mcp2cli import (
     CommandDef,
@@ -163,7 +163,7 @@ class TestCommandSerialization:
 class TestOpenAPIJson:
     def _run(self, petstore_server, *args):
         cmd = [
-            sys.executable, "-m", "mcp2cli",
+            *CLI,
             "--spec", f"{petstore_server}/openapi.json",
             "--base-url", f"{petstore_server}/api/v1",
             *args,
@@ -205,7 +205,7 @@ class TestOpenAPIJson:
 class TestMCPStdioJson:
     def _run(self, *args):
         cmd = [
-            sys.executable, "-m", "mcp2cli",
+            *CLI,
             "--mcp-stdio", f"{sys.executable} {MCP_SERVER}",
             *args,
         ]
@@ -256,7 +256,7 @@ class TestMCPStdioJson:
 
 class TestMCPHttpJson:
     def _run(self, url, *args):
-        cmd = [sys.executable, "-m", "mcp2cli", "--mcp", url, *args]
+        cmd = [*CLI, "--mcp", url, *args]
         return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=30)
 
     def test_list_json(self, mcp_http_server):
@@ -281,7 +281,7 @@ class TestMCPHttpJson:
 
 
 def _run_gql(args):
-    cmd = [sys.executable, "-m", "mcp2cli"] + args
+    cmd = [*CLI] + args
     return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=30)
 
 

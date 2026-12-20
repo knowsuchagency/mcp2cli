@@ -15,8 +15,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
-
-from conftest import PETSTORE_SPEC
+from conftest import CLI, PETSTORE_SPEC
 
 
 class CountingHandler(BaseHTTPRequestHandler):
@@ -71,7 +70,7 @@ def counting_server():
 
 def _run_cli(*args, cache_dir=None, stdin_data=None):
     """Run mcp2cli as subprocess with a controlled cache dir."""
-    cmd = [sys.executable, "-m", "mcp2cli", *args]
+    cmd = [*CLI, *args]
     env = {**os.environ}
     if cache_dir:
         # We can't monkeypatch a subprocess, so we inject via env

@@ -6,12 +6,15 @@ three, on both the one-shot CLI path and the `--session` daemon path.
 """
 
 import json
+import os
+import socket
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
 
 import pytest
+from conftest import CLI
 
 import mcp2cli
 
@@ -80,7 +83,7 @@ def paged_server_cmd(tmp_path):
 @pytest.mark.parametrize(("flag", "action", "key", "expected"), CASES)
 def test_one_shot_list_follows_next_cursor(paged_server_cmd, flag, action, key, expected):
     r = subprocess.run(
-        [sys.executable, "-m", "mcp2cli", "--mcp-stdio", paged_server_cmd, flag],
+        [*CLI, "--mcp-stdio", paged_server_cmd, flag],
         capture_output=True,
         text=True,
         timeout=60,
@@ -98,3 +101,25 @@ def test_session_list_follows_next_cursor(
     started.append(name)
     result = mcp2cli._session_request(name, action)
     assert [item[key] for item in result] == expected
+
+
+@pytest.mark.parametrize("transport", ["tcp", "unix"] if hasattr(socket, "AF_UNIX") else ["tcp"])
+def test_session_cli_pagination(transport, monkeypatch, paged_server_cmd, session_home):
+    monkeypatch.setenv("MCP2CLI_SESSION_TRANSPORT", transport)
+    name = "paged-cli"
+
+    def invoke(*args):
+        return subprocess.check_output([*CLI, *args], text=True, timeout=30)
+
+    invoke("--mcp-stdio", paged_server_cmd, "--session-start", name)
+    try:
+        meta = json.loads((session_home / f"{name}.json").read_text())
+        assert meta["endpoint"]["kind"] == transport
+        if os.name != "nt":
+            assert (session_home / f"{name}.json").stat().st_mode & 0o777 == 0o600
+        for flag, _, key, expected in CASES:
+            rows = json.loads(invoke("--session", name, flag))
+            assert [row[key] for row in rows] == expected
+    finally:
+        invoke("--session-stop", name)
+    assert not (session_home / f"{name}.json").exists()

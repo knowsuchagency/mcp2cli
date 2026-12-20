@@ -2,12 +2,12 @@
 
 import json
 import subprocess
-import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from conftest import CLI
 
 from mcp2cli import CommandDef, ParamDef, _serialize_openapi_query_params
 
@@ -113,9 +113,7 @@ def test_query_array_wire_values(
     spec_path.write_text(json.dumps(spec), encoding="utf-8")
     result = subprocess.run(
         [
-            sys.executable,
-            "-m",
-            "mcp2cli",
+            *CLI,
             "--spec",
             str(spec_path),
             "--json",
@@ -160,9 +158,7 @@ def test_query_params_extend_a_query_already_in_the_path(tmp_path, query_endpoin
     spec_path.write_text(json.dumps(spec), encoding="utf-8")
     result = subprocess.run(
         [
-            sys.executable,
-            "-m",
-            "mcp2cli",
+            *CLI,
             "--spec",
             str(spec_path),
             "--json",
@@ -237,9 +233,7 @@ def test_query_object_wire_values(tmp_path, query_endpoint, serialization, value
     spec_path.write_text(json.dumps(spec), encoding="utf-8")
     result = subprocess.run(
         [
-            sys.executable,
-            "-m",
-            "mcp2cli",
+            *CLI,
             "--spec",
             str(spec_path),
             "--json",
@@ -325,9 +319,7 @@ def test_empty_serialized_query_params_do_not_leave_trailing_ampersand(tmp_path,
     spec_path.write_text(json.dumps(spec), encoding="utf-8")
     result = subprocess.run(
         [
-            sys.executable,
-            "-m",
-            "mcp2cli",
+            *CLI,
             "--spec",
             str(spec_path),
             "--json",

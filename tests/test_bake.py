@@ -7,20 +7,22 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import CLI
 
 from mcp2cli import (
+    _BAKE_NAME_RE,
     BakeConfig,
     CommandDef,
-    filter_commands,
-    _load_baked_all,
-    _save_baked_all,
-    _load_baked,
     _baked_to_argv,
-    _BAKE_NAME_RE,
+    _load_baked,
+    _load_baked_all,
     _parser_branding,
+    _save_baked_all,
+    filter_commands,
 )
 
 MCP_SERVER = str(Path(__file__).parent / "mcp_test_server.py")
+WRAPPER_SUFFIX = ".cmd" if os.name == "nt" and "MCP2CLI_BINARY" in os.environ else ""
 
 
 # ---------------------------------------------------------------------------
@@ -253,7 +255,7 @@ def _run(*args, config_dir=None, cache_dir=None, cwd=None):
         env["MCP2CLI_CONFIG_DIR"] = str(config_dir)
     if cache_dir:
         env["MCP2CLI_CACHE_DIR"] = str(cache_dir)
-    cmd = [sys.executable, "-m", "mcp2cli", *args]
+    cmd = [*CLI, *args]
     return subprocess.run(
         cmd,
         capture_output=True,
@@ -513,7 +515,7 @@ class TestBakeInstall:
         assert "Installed wrapper" in r.stdout
 
         # Verify the wrapper file exists
-        wrapper = Path.home() / ".local" / "bin" / "inst-test"
+        wrapper = Path.home() / ".local" / "bin" / ("inst-test" + WRAPPER_SUFFIX)
         assert wrapper.exists()
         content = wrapper.read_text()
         assert "@inst-test" in content
@@ -535,7 +537,7 @@ class TestBakeInstall:
         )
         assert r.returncode == 0
         assert "Installed wrapper" in r.stdout
-        wrapper = custom_dir / "dir-test"
+        wrapper = custom_dir / ("dir-test" + WRAPPER_SUFFIX)
         assert wrapper.exists()
         content = wrapper.read_text()
         assert "@dir-test" in content
@@ -873,10 +875,10 @@ class TestBakeRemoveAcrossWorkingDirectories:
             config_dir=cfg_dir, cache_dir=cache_dir, cwd=project,
         )
         assert r.returncode == 0, r.stderr
-        installed = project / "scripts" / "reltool"
+        installed = project / "scripts" / ("reltool" + WRAPPER_SUFFIX)
         assert installed.exists()
 
-        decoy = elsewhere / "scripts" / "reltool"
+        decoy = elsewhere / "scripts" / ("reltool" + WRAPPER_SUFFIX)
         decoy.write_text(installed.read_text())
 
         r = _run(

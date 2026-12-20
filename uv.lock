@@ -444,31 +444,30 @@ wheels = [
 
 [[package]]
 name = "mcp2cli"
-version = "3.12.0"
+version = "4.0.0"
 source = { editable = "." }
-dependencies = [
+
+[package.dev-dependencies]
+test = [
     { name = "httpx" },
     { name = "mcp" },
-    { name = "pyyaml" },
-]
-
-[package.optional-dependencies]
-test = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
+    { name = "pyyaml" },
     { name = "tiktoken" },
 ]
 
 [package.metadata]
-requires-dist = [
+
+[package.metadata.requires-dev]
+test = [
     { name = "httpx" },
     { name = "mcp", specifier = ">=1.26,<3" },
-    { name = "pytest", marker = "extra == 'test'" },
-    { name = "pytest-asyncio", marker = "extra == 'test'" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
     { name = "pyyaml" },
-    { name = "tiktoken", marker = "extra == 'test'" },
+    { name = "tiktoken" },
 ]
-provides-extras = ["test"]
 
 [[package]]
 name = "packaging"

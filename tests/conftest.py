@@ -12,6 +12,12 @@ from pathlib import Path
 
 import pytest
 
+# Exercise installed binaries directly, including on Windows where a launcher
+# could obscure process exit and daemon lifecycle behavior.
+CLI = [os.environ["MCP2CLI_BINARY"]] if "MCP2CLI_BINARY" in os.environ else [
+    sys.executable, "-m", "mcp2cli",
+]
+
 PETSTORE_SPEC = {
     "openapi": "3.0.3",
     "info": {"title": "Petstore", "version": "1.0.0"},
