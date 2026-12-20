@@ -4040,6 +4040,14 @@ def execute_openapi(
     try:
         if files is not None:
             payload = {"data": body, "files": files}
+        elif cmd.content_type == "multipart/form-data" and isinstance(body, dict):
+            # HTTPX URL-encodes data alone. A None filename makes each part a text field.
+            parts = [
+                (name, (None, _form_atom(item) if item is not None else ""))
+                for name, value in body.items()
+                for item in (value if isinstance(value, list) else [value])
+            ]
+            payload = {"files": parts}
         elif is_form:
             payload = {"data": body}
         else:
