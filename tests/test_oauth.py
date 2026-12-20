@@ -709,91 +709,94 @@ class TestRobustOAuthClientProvider:
 
         anyio.run(_drive)
 
-    def test_refresh_preserves_refresh_token_when_omitted(self, tmp_path, monkeypatch):
-        """Issue #58: a successful refresh whose response omits refresh_token
-        must carry the previously cached refresh token forward (RFC 6749
-        §5.1) and re-persist it, so subsequent refreshes still work."""
+    @pytest.mark.parametrize(
+        "body, expected_refresh_token",
+        [
+            pytest.param(
+                b'{"access_token":"new-access","token_type":"Bearer","expires_in":3600}',
+                "old-refresh",
+                id="omitted",
+            ),
+            pytest.param(
+                b'{"access_token":"new-access","token_type":"Bearer",'
+                b'"refresh_token":"new-refresh","expires_in":3600}',
+                "new-refresh",
+                id="rotated",
+            ),
+        ],
+    )
+    def test_refresh_persists_complete_tokens_once(
+        self, tmp_path, monkeypatch, body, expected_refresh_token
+    ):
+        """A concurrent reader must never see a missing refresh token, even
+        when the server omits it (issue #58, RFC 6749 §6)."""
+        from pathlib import Path
+
         import anyio
         from mcp.shared.auth import OAuthToken
 
         monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
-        storage = mcp2cli.FileTokenStorage("https://example.com/mcp")
-
-        async def _setup():
-            await storage.set_tokens(
-                OAuthToken(
-                    access_token="old-access",
-                    token_type="Bearer",
-                    refresh_token="keep-me",
-                    expires_in=3600,
-                )
-            )
-
-        anyio.run(_setup)
-
         provider = mcp2cli.build_oauth_provider(
             "https://example.com/mcp",
             redirect_uri="http://localhost:19884/callback",
             manual_callback=True,
         )
+        storage = provider.context.storage
+        writes: list[OAuthToken] = []
+        write_file = mcp2cli._write_private_file
 
-        # Refresh response that rotates the access token but omits refresh_token
-        response = _token_endpoint_response(
-            200,
-            b'{"access_token":"new-access","token_type":"Bearer","expires_in":3600}',
-        )
+        def record_write(path: Path, text: str) -> None:
+            write_file(path, text)
+            if path == storage._tokens_path:
+                writes.append(OAuthToken.model_validate_json(path.read_text()))
 
         async def _drive():
+            await storage.set_tokens(
+                OAuthToken(access_token="old-access", refresh_token="old-refresh")
+            )
             await provider._initialize()
-            ok = await provider._handle_refresh_response(response)
-            assert ok is True
-            # Old refresh token carried forward in memory …
-            assert provider.context.current_tokens.access_token == "new-access"
-            assert provider.context.current_tokens.refresh_token == "keep-me"
-            # … and persisted to disk for the next process.
-            persisted = await storage.get_tokens()
-            assert persisted.refresh_token == "keep-me"
+            monkeypatch.setattr(mcp2cli, "_write_private_file", record_write)
+            assert await provider._handle_refresh_response(
+                _token_endpoint_response(200, body)
+            )
+            # mcp 2.4 also records the issuer on the token; compare only
+            # the fields this fix is about.
+            def fields(token):
+                return (token.access_token, token.refresh_token, token.expires_in)
+
+            expected = ("new-access", expected_refresh_token, 3600)
+            assert [fields(t) for t in writes] == [expected]
+            assert fields(provider.context.current_tokens) == expected
+            assert storage.get_expires_at() is not None
 
         anyio.run(_drive)
 
-    def test_refresh_uses_new_refresh_token_when_present(self, tmp_path, monkeypatch):
-        """When the server DOES issue a new refresh token, it replaces the
-        old one (the old token must be discarded per RFC 6749 §5.1)."""
+    def test_new_grant_does_not_inherit_refresh_token(self, tmp_path, monkeypatch):
+        """An authorization code may belong to a different account."""
         import anyio
         from mcp.shared.auth import OAuthToken
 
         monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
-        storage = mcp2cli.FileTokenStorage("https://example.com/mcp")
-
-        async def _setup():
-            await storage.set_tokens(
-                OAuthToken(
-                    access_token="old-access",
-                    token_type="Bearer",
-                    refresh_token="old-refresh",
-                    expires_in=3600,
-                )
-            )
-
-        anyio.run(_setup)
-
         provider = mcp2cli.build_oauth_provider(
             "https://example.com/mcp",
             redirect_uri="http://localhost:19885/callback",
             manual_callback=True,
         )
-
-        response = _token_endpoint_response(
-            200,
-            b'{"access_token":"new-access","token_type":"Bearer",'
-            b'"refresh_token":"new-refresh","expires_in":3600}',
-        )
+        storage = provider.context.storage
 
         async def _drive():
+            await storage.set_tokens(
+                OAuthToken(access_token="old-access", refresh_token="old-refresh")
+            )
             await provider._initialize()
-            ok = await provider._handle_refresh_response(response)
-            assert ok is True
-            assert provider.context.current_tokens.refresh_token == "new-refresh"
+            assert await provider._handle_refresh_response(
+                _token_endpoint_response(200, b'{"access_token":"refreshed"}')
+            )
+            await provider._handle_token_response(
+                _token_endpoint_response(200, b'{"access_token":"new-grant"}')
+            )
+            assert provider.context.current_tokens.refresh_token is None
+            assert (await storage.get_tokens()).refresh_token is None
 
         anyio.run(_drive)
 
