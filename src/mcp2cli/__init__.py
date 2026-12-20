@@ -975,19 +975,21 @@ def save_cache(key: str, data: dict):
 
 
 def _load_usage() -> dict:
-    """Load the usage tracking file. Returns empty dict on any failure."""
-    if not USAGE_FILE.exists():
-        return {}
+    """Treat missing, unreadable or corrupt usage data as an empty history."""
     try:
-        return json.loads(USAGE_FILE.read_text())
-    except (json.JSONDecodeError, OSError):
+        return json.loads(USAGE_FILE.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
         return {}
 
 
 def _save_usage(data: dict) -> None:
-    """Write usage data. Last-write-wins -- no file locking."""
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    USAGE_FILE.write_text(json.dumps(data, indent=2))
+    """Publish counts atomically. Concurrent updates remain last-write-wins."""
+    payload = json.dumps(data, indent=2)
+    # The command already succeeded. A ranking update must not turn it into
+    # a failure that callers might retry.
+    with suppress(OSError):
+        USAGE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _write_private_file(USAGE_FILE, payload)
 
 
 def record_usage(source_hash: str, tool_name: str) -> None:
