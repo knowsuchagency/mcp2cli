@@ -50,6 +50,9 @@ mcp2cli --mcp https://mcp.example.com/sse --auth-header "x-api-key:sk-..." \
 # Force a specific transport (skip streamable HTTP fallback dance)
 mcp2cli --mcp https://mcp.example.com/sse --transport sse --list
 
+# Public zero-auth Streamable HTTP endpoint (Health Vietnam: 12 read-only medical guide & calculator tools)
+mcp2cli --mcp https://healthvietnam.com/mcp --transport streamable --auth-header "User-Agent:mcp2cli/1.0" --list
+
 # Search tools by name or description (case-insensitive substring match)
 mcp2cli --mcp https://mcp.example.com/sse --search "task"
 ```
@@ -257,6 +260,9 @@ mcp2cli --spec ./api.yaml --base-url http://localhost:8000 --list
 
 # Swagger 2.0 specs work the same way
 mcp2cli --spec https://petstore.swagger.io/v2/swagger.json get-pet-by-id --pet-id 1
+
+# Public zero-auth OpenAPI 3.1 spec (Health Vietnam clinical calculators & directory)
+mcp2cli --spec https://healthvietnam.com/openapi.json --auth-header "User-Agent:mcp2cli/1.0" --list
 ```
 
 ### GraphQL mode
