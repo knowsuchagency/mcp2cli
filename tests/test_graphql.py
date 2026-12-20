@@ -686,3 +686,16 @@ class TestGraphQLErrors:
         captured = capsys.readouterr()
         assert json.loads(captured.out) is None
         assert captured.err == ""
+
+
+# ---------------------------------------------------------------------------
+# String/ID arguments keep JSON-looking text as a string
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("scalar", ["String", "ID"])
+@pytest.mark.parametrize("text", ['{"a": 1}', "[1, 2]", ' {"a": 1}'])
+def test_string_arg_with_json_text_is_not_coerced(scalar, text):
+    arg = {"name": "payload", "type": _named("SCALAR", scalar)}
+    param = mcp2cli._build_graphql_param(arg, {})
+    assert mcp2cli.coerce_value(text, param.schema) == text
