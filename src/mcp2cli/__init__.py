@@ -4134,16 +4134,15 @@ def _serialize_openapi_query_params(cmd: CommandDef, query_params: dict) -> str:
         )
         if isinstance(value, dict):
             parts.append(_serialize_openapi_query_object(name, value, param))
-        elif isinstance(value, list) and not param.explode and separator is not None:
-            if not value:
+        elif isinstance(value, list):
+            atoms = [_query_atom(item) for item in value if item is not None]
+            if not atoms:
                 continue
-            atoms = [
-                quote(str(item).lower() if isinstance(item, bool) else str(item), safe="")
-                for item in value
-                if item is not None
-            ]
-            if atoms:
-                parts.append(f"{quote(name, safe='')}={separator.join(atoms)}")
+            encoded_name = quote(name, safe="")
+            if not param.explode and separator is not None:
+                parts.append(f"{encoded_name}={separator.join(atoms)}")
+            else:
+                parts.append("&".join(f"{encoded_name}={atom}" for atom in atoms))
         else:
             parts.append(str(httpx.QueryParams({name: value})))
     return "&".join(part for part in parts if part)
@@ -4173,8 +4172,10 @@ def execute_openapi(
         # base URL already carries (e.g. `/search?type=user`).
         parsed = httpx.URL(url)
         query = _serialize_openapi_query_params(cmd, query_params).encode("ascii")
-        if parsed.query:
+        if parsed.query and query:
             query = parsed.query + b"&" + query
+        elif parsed.query:
+            query = parsed.query
         url = parsed.copy_with(query=query)
 
     is_form = files is not None or cmd.content_type in (
