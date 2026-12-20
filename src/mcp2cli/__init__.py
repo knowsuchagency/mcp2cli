@@ -2604,12 +2604,24 @@ def graphql_type_to_python(
     return py_type, is_non_null, None
 
 
+def _needs_arguments(field: dict) -> bool:
+    """True when a field has an argument that must be given: a non-null type
+    with no default value."""
+    return any(
+        (arg.get("type") or {}).get("kind") == "NON_NULL"
+        and arg.get("defaultValue") is None
+        for arg in field.get("args") or []
+    )
+
+
 def _build_selection_set(
     type_ref: dict, types_by_name: dict, depth: int = 2, seen: set | None = None
 ) -> str:
     """Auto-generate a GraphQL selection set from a return type.
 
     Depth 2 = scalar fields + one level of nested object scalar fields.
+    Fields that need arguments are left out: the selection passes none, and
+    the server rejects the whole document over one such field.
     """
     if seen is None:
         seen = set()
@@ -2633,6 +2645,8 @@ def _build_selection_set(
     seen = seen | {type_name}
     parts = []
     for f in fields:
+        if _needs_arguments(f):
+            continue
         f_named, _, _ = _unwrap_type(f["type"])
         f_kind = f_named.get("kind", "")
         if f_kind in ("SCALAR", "ENUM"):
