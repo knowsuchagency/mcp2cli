@@ -740,12 +740,14 @@ class TestRobustOAuthClientProvider:
             assert await provider._handle_refresh_response(
                 _token_endpoint_response(200, body)
             )
-            expected = OAuthToken(
-                access_token="new-access", refresh_token=expected_refresh_token,
-                expires_in=3600,
-            )
-            assert writes == [expected]
-            assert provider.context.current_tokens == expected
+            # mcp 2.4 also records the issuer on the token; compare only
+            # the fields this fix is about.
+            def fields(token):
+                return (token.access_token, token.refresh_token, token.expires_in)
+
+            expected = ("new-access", expected_refresh_token, 3600)
+            assert [fields(t) for t in writes] == [expected]
+            assert fields(provider.context.current_tokens) == expected
             assert storage.get_expires_at() is not None
 
         anyio.run(_drive)
