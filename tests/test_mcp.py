@@ -462,6 +462,65 @@ class TestAutoTransportFallback:
             self._run(streamable, sse)
         assert sse_calls == []
 
+    @staticmethod
+    def _login_failures():
+        """One failed OAuth login of each kind the flow can raise."""
+        import builtins
+
+        from mcp.client.auth import OAuthRegistrationError, OAuthTokenError
+
+        import mcp2cli
+
+        try:
+            group = builtins.ExceptionGroup
+        except AttributeError:  # Python 3.10
+            from exceptiongroup import ExceptionGroup as group
+
+        return [
+            mcp2cli.OAuthLoginError("OAuth error: access_denied"),
+            mcp2cli.OAuthCallbackTimeoutError("OAuth callback timed out after 5 minutes"),
+            mcp2cli.OAuthCallbackPortInUseError("OAuth callback port 1 is in use"),
+            OAuthTokenError("Token exchange failed: 400"),
+            OAuthRegistrationError("Registration failed: 400"),
+            # anyio task groups wrap the failure on its way out.
+            group("unhandled errors in a TaskGroup", [
+                mcp2cli.OAuthLoginError("OAuth error: access_denied"),
+            ]),
+        ]
+
+    def test_failed_oauth_login_is_raised_without_sse(self):
+        """A failed login is about the server, not the transport: SSE would
+        only send the user through the same login again."""
+        for failure in self._login_failures():
+            sse_calls = []
+
+            async def streamable(on_connected, failure=failure):
+                raise failure
+
+            async def sse():
+                sse_calls.append(1)
+                return "sse result"
+
+            with pytest.raises(type(failure)):
+                self._run(streamable, sse)
+            assert sse_calls == [], repr(failure)
+
+    def test_plain_401_still_falls_back_to_sse(self):
+        """Without a failed login, a 401 on the streamable request may just
+        be a server that only speaks SSE."""
+        import httpx
+
+        request = httpx.Request("POST", "http://127.0.0.1:1/mcp")
+        response = httpx.Response(401, request=request)
+
+        async def streamable(on_connected):
+            raise httpx.HTTPStatusError("401", request=request, response=response)
+
+        async def sse():
+            return "sse result"
+
+        assert self._run(streamable, sse) == "sse result"
+
     def test_streamable_result_skips_sse(self):
         async def streamable(on_connected):
             on_connected()

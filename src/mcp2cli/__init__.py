@@ -1296,7 +1296,21 @@ def _find_free_port() -> int:
         return s.getsockname()[1]
 
 
-class OAuthCallbackPortInUseError(RuntimeError):
+class OAuthLoginError(RuntimeError):
+    """The interactive OAuth login did not complete.
+
+    The user denied consent, no authorization code came back, or the
+    callback could not be received. Retrying the request over another
+    transport would only start the same login again (see
+    _is_oauth_login_failure).
+    """
+
+
+class OAuthCallbackTimeoutError(TimeoutError):
+    """No OAuth redirect reached the loopback listener in time."""
+
+
+class OAuthCallbackPortInUseError(OAuthLoginError):
     """The loopback port of the OAuth redirect_uri is taken when a login starts.
 
     Raised before the browser opens, since a redirect to that port could never
@@ -1359,7 +1373,7 @@ def _parse_oauth_callback_input(text: str) -> tuple[str, str, str | None]:
     if "error" in params:
         detail = params.get("error_description", [""])[0]
         suffix = f" ({detail})" if detail else ""
-        raise RuntimeError(f"OAuth error: {params['error'][0]}{suffix}")
+        raise OAuthLoginError(f"OAuth error: {params['error'][0]}{suffix}")
     if "code" not in params:
         raise ValueError(
             "That URL has no 'code' parameter. Paste the entire URL from the "
@@ -1388,7 +1402,7 @@ def _prompt_oauth_callback(attempts: int = 3) -> tuple[str, str, str | None]:
         print("Paste the full callback URL here: ", end="", file=sys.stderr, flush=True)
         line = sys.stdin.readline()
         if not line:
-            raise RuntimeError(
+            raise OAuthLoginError(
                 "stdin closed before an OAuth callback URL was pasted; "
                 "--oauth-manual-callback needs an interactive terminal."
             )
@@ -1778,7 +1792,11 @@ def build_oauth_provider(
             )
 
         async def callback_handler():
-            code, state, iss = await anyio.to_thread.run_sync(_prompt_oauth_callback)
+            try:
+                code, state, iss = await anyio.to_thread.run_sync(_prompt_oauth_callback)
+            except ValueError as exc:
+                # Every paste attempt was malformed: the login is over.
+                raise OAuthLoginError(str(exc)) from exc
             return _authorization_code_result(code, state, iss)
     else:
         async def redirect_handler(auth_url: str) -> None:
@@ -1820,7 +1838,7 @@ def build_oauth_provider(
         async def callback_handler():
             nonlocal server
             if server is None:
-                raise RuntimeError("OAuth callback requested before the login started")
+                raise OAuthLoginError("OAuth callback requested before the login started")
             listener, server = server, None
             # Closing a socket another thread is still polling does not free
             # the port on Linux, so the serving thread polls in short slices
@@ -1836,15 +1854,15 @@ def build_oauth_provider(
             try:
                 thread.start()
                 if not _CallbackHandler.done.wait(timeout=300):
-                    raise TimeoutError("OAuth callback timed out after 5 minutes")
+                    raise OAuthCallbackTimeoutError("OAuth callback timed out after 5 minutes")
             finally:
                 stop.set()
                 thread.join(timeout=5)
                 listener.server_close()
             if _CallbackHandler.error:
-                raise RuntimeError(f"OAuth error: {_CallbackHandler.error}")
+                raise OAuthLoginError(f"OAuth error: {_CallbackHandler.error}")
             if not _CallbackHandler.auth_code:
-                raise RuntimeError("No authorization code received")
+                raise OAuthLoginError("No authorization code received")
             return _authorization_code_result(
                 _CallbackHandler.auth_code,
                 _CallbackHandler.state,
@@ -4358,6 +4376,21 @@ def _quiet_windows_resets(fn):
     return _run
 
 
+def _is_oauth_login_failure(exc: BaseException) -> bool:
+    """Whether ``exc`` (or a leaf of its exception groups) is a failed OAuth
+    login: one of ours, or an ``OAuthFlowError`` from the SDK's flow
+    (discovery, registration, token exchange).
+
+    A bare 401 is not one: without an OAuth provider it is just a response,
+    and a server that only speaks SSE may still answer the streamable
+    request that way.
+    """
+    from mcp.client.auth import OAuthFlowError
+
+    login_failures = (OAuthLoginError, OAuthCallbackTimeoutError, OAuthFlowError)
+    return any(isinstance(leaf, login_failures) for leaf in _exc_leaves(exc))
+
+
 async def _streamable_then_sse(via_streamable, via_sse):
     """Run ``via_streamable``; fall back to ``via_sse`` only if it never connected.
 
@@ -4368,6 +4401,10 @@ async def _streamable_then_sse(via_streamable, via_sse):
     exception belongs to the request or to the live session (a JSON-RPC error,
     a tool timeout, a dropped connection). Retrying it over SSE would hide the
     real error behind an unrelated SSE failure and could run the request twice.
+
+    A failed OAuth login also happens before the handshake, but it is about
+    the server, not the transport: SSE would send the user through the same
+    login again (a second browser window, or another 5-minute wait).
     """
     connected = False
 
@@ -4377,8 +4414,8 @@ async def _streamable_then_sse(via_streamable, via_sse):
 
     try:
         return await via_streamable(_mark_connected)
-    except Exception:
-        if connected:
+    except Exception as exc:
+        if connected or _is_oauth_login_failure(exc):
             raise
     return await via_sse()
 

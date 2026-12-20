@@ -2545,3 +2545,106 @@ class TestBrowserCallbackEndToEnd:
         assert json.loads(storage._client_path.read_text())["redirect_uris"] == [
             redirect_uri
         ]
+
+
+class TestFailedLoginOverAutoTransport:
+    """--transport auto must not repeat a failed OAuth login over SSE."""
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _oauth_protected_server():
+        """An MCP endpoint that always asks for OAuth, with its authorization
+        server (metadata and dynamic registration) on the same origin."""
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _json(self, status, payload, headers=()):
+                body = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                for name, value in headers:
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _route(self):
+                base = f"http://127.0.0.1:{self.server.server_port}"
+                path = self.path.split("?")[0]
+                requests.append((self.command, path))
+                if path == "/mcp":
+                    self._json(401, {"error": "unauthorized"}, [(
+                        "WWW-Authenticate",
+                        f'Bearer resource_metadata="{base}/.well-known/oauth-protected-resource"',
+                    )])
+                elif path.startswith("/.well-known/oauth-protected-resource"):
+                    self._json(200, {"resource": f"{base}/mcp", "authorization_servers": [base]})
+                elif "oauth-authorization-server" in path or "openid-configuration" in path:
+                    self._json(200, {
+                        "issuer": base,
+                        "authorization_endpoint": f"{base}/authorize",
+                        "token_endpoint": f"{base}/token",
+                        "registration_endpoint": f"{base}/register",
+                        "response_types_supported": ["code"],
+                        "code_challenge_methods_supported": ["S256"],
+                    })
+                elif path == "/register":
+                    length = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(length))
+                    self._json(201, {"client_id": "dcr", "redirect_uris": body["redirect_uris"]})
+                else:
+                    self._json(404, {})
+
+            do_GET = do_POST = do_DELETE = _route
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/mcp", requests
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_denied_login_opens_the_browser_once(self, tmp_path, monkeypatch, capsys):
+        import threading
+        from urllib.request import urlopen
+
+        monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
+        opened, callbacks = [], []
+
+        def deny_in_browser(auth_url):
+            params = _sdk_httpx().URL(auth_url).params
+            callback = f"{params['redirect_uri']}?error=access_denied&state={params['state']}"
+            thread = threading.Thread(
+                target=lambda: urlopen(callback, timeout=5).read(), daemon=True
+            )
+            thread.start()
+            opened.append(auth_url)
+            callbacks.append(thread)
+            return True
+
+        monkeypatch.setattr(mcp2cli.webbrowser, "open", deny_in_browser)
+
+        with self._oauth_protected_server() as (url, requests):
+            provider = mcp2cli.build_oauth_provider(url)
+            try:
+                with pytest.raises(SystemExit) as exit_info:
+                    mcp2cli.run_mcp_http(
+                        url, [], None, None, True, False, False, None, 3600, True,
+                        transport="auto", oauth_provider=provider,
+                    )
+            finally:
+                for thread in callbacks:
+                    thread.join(timeout=5)
+
+        assert exit_info.value.code == 1
+        assert len(opened) == 1, "a denied login must not be offered again over SSE"
+        assert ("GET", "/mcp") not in requests, "no SSE connection after a failed login"
+        assert "OAuth error: access_denied" in capsys.readouterr().err
