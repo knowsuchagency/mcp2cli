@@ -30,7 +30,7 @@ def _mode(path):
     return path.stat().st_mode & 0o777
 
 
-def _seed_discovered_issuer(storage):
+def _seed_discovered_issuer(storage, origin="https://example.com"):
     """Persist the issuer metadata a previous login would have discovered.
 
     mcp 2.4 refreshes an expired token up front only when it knows the
@@ -39,11 +39,11 @@ def _seed_discovered_issuer(storage):
     from mcp.shared.auth import OAuthMetadata
 
     storage._discovery_path.write_text(json.dumps({
-        "auth_server_url": "https://example.com",
+        "auth_server_url": origin,
         "oauth_metadata": OAuthMetadata(
-            issuer="https://example.com",
-            authorization_endpoint="https://example.com/authorize",
-            token_endpoint="https://example.com/token",
+            issuer=origin,
+            authorization_endpoint=f"{origin}/authorize",
+            token_endpoint=f"{origin}/token",
         ).model_dump(mode="json", exclude_none=True),
         "protected_resource_metadata": None,
     }))
@@ -1104,6 +1104,9 @@ class TestBuildOAuthProvider:
             )
             storage = provider.context.storage
             await storage.set_tokens(token)
+            # A cached token comes with the discovery of the login that issued
+            # it; mcp 2.4 needs that to refresh before sending the request.
+            _seed_discovered_issuer(storage, "https://as.example.com")
             final = await _drive_auth_flow(provider, _fake_authorization_server(token_forms))
 
         grants = [form["grant_type"] for form in token_forms]
