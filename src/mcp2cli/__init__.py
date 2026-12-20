@@ -1091,8 +1091,15 @@ class FileTokenStorage:
     directories are 0700 and every file is written with _write_private_file.
     """
 
-    def __init__(self, server_url: str):
-        key = hashlib.sha256(server_url.encode()).hexdigest()[:16]
+    def __init__(
+        self, server_url: str, *, client_id: str | None = None,
+        client_credentials: bool = False,
+    ):
+        # The old URL-only directory could contain any client's tokens, even
+        # when using dynamic registration. Never adopt it for a new grant.
+        client = _source_hash_for(client_id) if client_id else "dcr"
+        grant = "client_credentials" if client_credentials else "authorization_code"
+        key = f"{_source_hash_for(server_url)}-{client}-{grant}"
         self._dir = OAUTH_DIR / key
         _make_private_dir(OAUTH_DIR)
         _make_private_dir(self._dir)
@@ -1470,11 +1477,12 @@ def build_oauth_provider(
     redirect URL from stdin instead, for hosts where the browser runs on a
     different machine (issue #71).
     """
-    storage = FileTokenStorage(server_url)
-
     use_client_credentials = (
         flow == "client_credentials"
-        or (flow == "auto" and client_id and client_secret)
+        or (flow == "auto" and bool(client_id and client_secret))
+    )
+    storage = FileTokenStorage(
+        server_url, client_id=client_id, client_credentials=use_client_credentials,
     )
 
     if use_client_credentials:
