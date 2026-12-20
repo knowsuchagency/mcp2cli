@@ -40,7 +40,7 @@ import anyio
 import httpx
 
 if TYPE_CHECKING:
-    from mcp.shared.auth import OAuthToken
+    from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
 IS_WINDOWS = os.name == "nt"
 
@@ -1089,6 +1089,9 @@ class FileTokenStorage:
     Everything here is a credential -- refresh tokens may be offline tokens
     with no expiry, and client.json may hold a client_secret -- so the
     directories are 0700 and every file is written with _write_private_file.
+
+    A client the caller supplies (--oauth-client-id, with or without
+    --oauth-client-secret) is served from memory; see use_static_client.
     """
 
     def __init__(
@@ -1113,6 +1116,7 @@ class FileTokenStorage:
         self._client_path = self._dir / "client.json"
         self._discovery_path = self._dir / "discovery.json"
         self._refreshing: OAuthToken | None = None
+        self.static_client: OAuthClientInformationFull | None = None
 
     async def get_tokens(self):
         from mcp.shared.auth import OAuthToken
@@ -1187,9 +1191,27 @@ class FileTokenStorage:
         except FileNotFoundError:
             pass
 
+    def use_static_client(self, client_info: OAuthClientInformationFull) -> None:
+        """Serve the caller-supplied client from memory instead of client.json.
+
+        Its id and secret come from the command line on every run, so there
+        is nothing to keep, and writing them would put the secret on disk in
+        plain text and fail every call on a read-only cache, even one with a
+        valid token. Older versions did write it: strip the secret from such
+        a client.json, best effort.
+        """
+        self.static_client = client_info
+        with suppress(OSError, ValueError):
+            data = json.loads(self._client_path.read_text())
+            if data.get("client_secret"):
+                data["client_secret"] = None
+                _write_private_file(self._client_path, json.dumps(data))
+
     async def get_client_info(self):
         from mcp.shared.auth import OAuthClientInformationFull
 
+        if self.static_client is not None:
+            return self.static_client
         if not self._client_path.exists():
             return None
         try:
@@ -1202,7 +1224,13 @@ class FileTokenStorage:
         self.write_client_info(client_info)
 
     def write_client_info(self, client_info) -> None:
-        """Persist client info synchronously (pre-seeding needs no event loop)."""
+        """Persist client info synchronously.
+
+        For a caller-supplied client only its redirect URI is worth keeping
+        (the next login reuses the port, issue #54), so the secret is dropped.
+        """
+        if self.static_client is not None:
+            client_info = client_info.model_copy(update={"client_secret": None})
         _write_private_file(self._client_path, client_info.model_dump_json())
 
     def set_discovery(self, context) -> None:
@@ -1678,7 +1706,9 @@ def build_oauth_provider(
                 # client.json/tokens.json in place lets the next run simply
                 # retry the refresh.
                 if await self._refresh_failure_is_definitive(response):
-                    self.context.client_info = None
+                    # A caller-supplied client is not ours to discard: keep
+                    # using it rather than registering a new one.
+                    self.context.client_info = storage.static_client
                     storage.clear_client_info()
                     storage.clear_tokens()
             return ok
@@ -1736,9 +1766,8 @@ def build_oauth_provider(
     )
 
     if client_id:
-        # Pre-seed storage with the caller-supplied client_id so the OAuth
-        # provider skips dynamic client registration entirely.  The write is
-        # synchronous (plain file I/O) so no async context is needed here.
+        # Hand the caller-supplied client to storage so the OAuth provider
+        # skips dynamic client registration entirely. It stays in memory.
         #
         # When a client_secret is provided (confidential client, e.g. Slack),
         # include it and use client_secret_post so the token-endpoint request
@@ -1756,7 +1785,7 @@ def build_oauth_provider(
             response_types=["code"],
             scope=scope,
         )
-        storage.write_client_info(pre_client_info)
+        storage.use_static_client(pre_client_info)
 
     server: _CallbackHTTPServer | None = None
     if manual_callback:

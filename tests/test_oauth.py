@@ -427,10 +427,9 @@ class TestFileTokenStorage:
         )
         assert _mode(storage._client_path) == 0o600
 
-    @posix_only
-    def test_preseeded_client_info_is_owner_only(
-        self, tmp_path, monkeypatch, permissive_umask
-    ):
+    def test_caller_supplied_client_is_not_written(self, tmp_path, monkeypatch):
+        """--oauth-client-id/--oauth-client-secret come from the command line
+        on every run; building the provider must not put them on disk."""
         monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
         provider = mcp2cli.build_oauth_provider(
             "https://example.com/mcp",
@@ -440,7 +439,69 @@ class TestFileTokenStorage:
             flow="authorization_code",
             manual_callback=True,
         )
-        assert _mode(provider.context.storage._client_path) == 0o600
+        assert not provider.context.storage._client_path.exists()
+        assert not any(
+            "secret" in f.read_text() for f in (tmp_path / "oauth").rglob("*") if f.is_file()
+        )
+
+    def test_secret_left_by_older_versions_is_stripped(self, tmp_path, monkeypatch):
+        """Older versions wrote the caller's secret into client.json; the next
+        run removes it and keeps the redirect URI the next login reuses."""
+        monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
+        uri = "http://127.0.0.1:19882/callback"
+        storage = mcp2cli.FileTokenStorage("https://example.com/mcp", client_id="id")
+        storage._client_path.write_text(json.dumps({
+            "client_id": "id", "client_secret": "secret", "redirect_uris": [uri],
+        }))
+
+        provider = mcp2cli.build_oauth_provider(
+            "https://example.com/mcp", client_id="id", client_secret="secret",
+            flow="authorization_code",
+        )
+
+        data = json.loads(storage._client_path.read_text())
+        assert data["client_secret"] is None
+        assert data["redirect_uris"] == [uri]
+        # The secret is still used, from memory.
+        assert provider.context.storage.static_client.client_secret == "secret"
+
+    def test_read_only_cache_does_not_fail_a_caller_supplied_client(
+        self, tmp_path, monkeypatch
+    ):
+        """A sandbox may mount the cache read-only; with nothing to save,
+        building the provider must not write."""
+        import errno
+
+        monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
+        mcp2cli.FileTokenStorage("https://example.com/mcp", client_id="id")
+
+        def read_only(path, text):
+            raise OSError(errno.EROFS, "Read-only file system", str(path))
+
+        monkeypatch.setattr(mcp2cli, "_write_private_file", read_only)
+        mcp2cli.build_oauth_provider(
+            "https://example.com/mcp", client_id="id", client_secret="secret",
+            flow="authorization_code",
+        )
+
+    def test_login_keeps_only_the_redirect_of_a_caller_supplied_client(
+        self, tmp_path, monkeypatch
+    ):
+        """After a login the client is saved for its redirect URI (issue #54);
+        a caller-supplied secret is left out."""
+        monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
+        provider = mcp2cli.build_oauth_provider(
+            "https://example.com/mcp", client_id="id", client_secret="secret",
+            redirect_uri="http://localhost:19884/callback", flow="authorization_code",
+        )
+        storage = provider.context.storage
+        storage.write_client_info(storage.static_client)
+
+        data = json.loads(storage._client_path.read_text())
+        assert data["client_id"] == "id"
+        assert data["client_secret"] is None
+        assert data["redirect_uris"] == ["http://localhost:19884/callback"]
+        assert storage.static_client.client_secret == "secret"
 
     @posix_only
     def test_oauth_dirs_are_owner_only(
@@ -624,6 +685,27 @@ class TestRobustOAuthClientProvider:
             # In-memory and on-disk client_info both cleared
             assert provider.context.client_info is None
             assert not storage._client_path.exists()
+
+        anyio.run(_drive)
+
+    def test_refresh_failure_keeps_a_caller_supplied_client(
+        self, tmp_path, monkeypatch
+    ):
+        """A definitive rejection must not turn --oauth-client-id into a
+        dynamic registration: the caller's client stays in use."""
+        import anyio
+
+        monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
+        provider = mcp2cli.build_oauth_provider(
+            "https://example.com/mcp", client_id="fixed-id",
+            redirect_uri="http://localhost:19885/callback", manual_callback=True,
+        )
+        response = _token_endpoint_response(400, b'{"error":"invalid_grant"}')
+
+        async def _drive():
+            await provider._initialize()
+            assert await provider._handle_refresh_response(response) is False
+            assert provider.context.client_info.client_id == "fixed-id"
 
         anyio.run(_drive)
 
@@ -1211,7 +1293,7 @@ class TestBuildOAuthProvider:
         assert mcp2cli._get_cached_redirect_uri(storage) is None
 
     def test_client_id_only_preseeds_storage(self, tmp_path, monkeypatch):
-        """client_id without client_secret pre-seeds client.json to skip DCR."""
+        """client_id without client_secret is handed to storage to skip DCR."""
         monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
         from mcp.client.auth.oauth2 import OAuthClientProvider
 
@@ -1222,13 +1304,14 @@ class TestBuildOAuthProvider:
         )
         assert isinstance(provider, OAuthClientProvider)
 
+        import anyio
+
         storage = provider.context.storage
-        assert storage._client_path.exists()
-        import json
-        data = json.loads(storage._client_path.read_text())
-        assert data["client_id"] == "pre-configured-id"
-        assert data.get("client_secret") is None
-        assert data.get("token_endpoint_auth_method") == "none"
+        client = anyio.run(storage.get_client_info)
+        assert client.client_id == "pre-configured-id"
+        assert client.client_secret is None
+        assert client.token_endpoint_auth_method == "none"
+        assert not storage._client_path.exists()
 
     def test_flow_authorization_code_with_secret_returns_auth_code_provider(self, tmp_path, monkeypatch):
         """flow='authorization_code' with both client_id and client_secret
@@ -1259,12 +1342,14 @@ class TestBuildOAuthProvider:
             flow="authorization_code",
         )
 
+        import anyio
+
         storage = provider.context.storage
-        assert storage._client_path.exists()
-        data = json.loads(storage._client_path.read_text())
-        assert data["client_id"] == "slack-client-id"
-        assert data["client_secret"] == "slack-client-secret"
-        assert data["token_endpoint_auth_method"] == "client_secret_post"
+        client = anyio.run(storage.get_client_info)
+        assert client.client_id == "slack-client-id"
+        assert client.client_secret == "slack-client-secret"
+        assert client.token_endpoint_auth_method == "client_secret_post"
+        assert not storage._client_path.exists()
 
     def test_flow_auto_with_id_and_secret_returns_client_credentials(self):
         """flow='auto' (default) with both id+secret → client credentials."""
@@ -2002,7 +2087,8 @@ class TestLazyCallbackListener:
                 anyio.run(provider.context.redirect_handler, "https://auth.example.com/a")
 
         expected = client_id or "cached-dcr-id"
-        assert json.loads(storage._client_path.read_text())["client_id"] == expected
+        client = anyio.run(provider.context.storage.get_client_info)
+        assert client.client_id == expected
 
     def test_login_restores_registration_dropped_by_a_concurrent_login(
         self, tmp_path, monkeypatch

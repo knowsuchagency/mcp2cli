@@ -84,6 +84,9 @@ Tokens are cached in `~/.cache/mcp2cli/oauth/` and refresh automatically when th
 Each server URL, client ID and grant type has a separate cache. Dynamic registration has
 its own entry. Older caches keyed only by URL cannot reliably identify the client that
 received a token, so you may need to sign in once after upgrading.
+A client ID and secret passed with `--oauth-client-id` / `--oauth-client-secret` are kept in
+memory only and never written to the cache; a secret that an older version wrote there is
+removed on the next run.
 
 #### Headless hosts — no browser on the machine running mcp2cli
 
