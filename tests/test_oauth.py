@@ -9,9 +9,9 @@ import subprocess
 import sys
 
 import pytest
+from conftest import CLI
 
 import mcp2cli
-
 
 posix_only = pytest.mark.skipif(
     sys.platform == "win32", reason="POSIX permission bits"
@@ -512,6 +512,7 @@ class TestRobustOAuthClientProvider:
         """A fresh process restoring tokens picks up the persisted expiry,
         so an expired access token correctly fails is_token_valid()."""
         import time
+
         import anyio
         from mcp.shared.auth import OAuthToken
 
@@ -632,8 +633,7 @@ class TestRobustOAuthClientProvider:
         NOT erase client.json/tokens.json, otherwise the next headless run
         is forced into an interactive consent it can never complete."""
         import anyio
-        from mcp.shared.auth import OAuthClientInformationFull
-        from mcp.shared.auth import OAuthToken
+        from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
         monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
         storage = mcp2cli.FileTokenStorage("https://example.com/mcp")
@@ -880,6 +880,7 @@ class TestRobustOAuthClientProvider:
         fails and the user is sent to the browser although the refresh token
         is still valid."""
         import time
+
         import anyio
 
         monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
@@ -996,6 +997,7 @@ class TestRobustClientCredentialsProvider:
         persisted expiry, so an expired access token fails is_token_valid()
         and re-auth happens proactively instead of after a wasted 401."""
         import time
+
         import anyio
         from mcp.shared.auth import OAuthToken
 
@@ -1108,7 +1110,9 @@ class TestBuildOAuthProvider:
             client_secret="my-secret",
             scope="read write",
         )
-        from mcp.client.auth.extensions.client_credentials import ClientCredentialsOAuthProvider
+        from mcp.client.auth.extensions.client_credentials import (
+            ClientCredentialsOAuthProvider,
+        )
 
         assert isinstance(provider, ClientCredentialsOAuthProvider)
 
@@ -1268,7 +1272,9 @@ class TestBuildOAuthProvider:
 
     def test_flow_auto_with_id_and_secret_returns_client_credentials(self):
         """flow='auto' (default) with both id+secret → client credentials."""
-        from mcp.client.auth.extensions.client_credentials import ClientCredentialsOAuthProvider
+        from mcp.client.auth.extensions.client_credentials import (
+            ClientCredentialsOAuthProvider,
+        )
 
         provider = mcp2cli.build_oauth_provider(
             "https://example.com/mcp",
@@ -1280,7 +1286,9 @@ class TestBuildOAuthProvider:
 
     def test_flow_client_credentials_explicit(self):
         """flow='client_credentials' explicit returns client credentials provider."""
-        from mcp.client.auth.extensions.client_credentials import ClientCredentialsOAuthProvider
+        from mcp.client.auth.extensions.client_credentials import (
+            ClientCredentialsOAuthProvider,
+        )
 
         provider = mcp2cli.build_oauth_provider(
             "https://example.com/mcp",
@@ -1302,9 +1310,10 @@ def test_oauth_http_requests_use_sdk_auth(
     operation, expired, tmp_path, monkeypatch, capsys, petstore_spec, graphql_schema,
 ):
     import argparse
+
     import anyio
-    from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
     from mcp.shared import _httpx_utils
+    from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
     sdk_httpx = _sdk_httpx()
     monkeypatch.setattr(mcp2cli, "OAUTH_DIR", tmp_path / "oauth")
@@ -1395,9 +1404,10 @@ def test_sdk_http_errors_remain_readable(status, capsys):
 @pytest.mark.parametrize("expired", [False, True])
 def test_oauth_multipart_upload(expired, tmp_path, monkeypatch, capsys):
     import argparse
-    import anyio
     from email.parser import BytesParser
     from email.policy import default
+
+    import anyio
     from mcp.shared import _httpx_utils
     from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
@@ -1585,7 +1595,7 @@ class TestOAuthCLIValidation:
     """Tests for OAuth CLI argument validation."""
 
     def _run(self, *args) -> subprocess.CompletedProcess:
-        cmd = [sys.executable, "-m", "mcp2cli", *args]
+        cmd = [*CLI, *args]
         return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=10)
 
     def test_client_id_without_secret_accepted(self, mcp_http_server):
@@ -1632,7 +1642,7 @@ class TestOAuthCLIValidation:
         """--oauth-client-id env:VAR should resolve from environment."""
         env = {**os.environ, "MCP2CLI_TEST_ID": "resolved-id"}
         cmd = [
-            sys.executable, "-m", "mcp2cli",
+            *CLI,
             "--mcp", mcp_http_server,
             "--oauth-client-id", "env:MCP2CLI_TEST_ID",
             "--oauth-client-secret", "literal-secret",

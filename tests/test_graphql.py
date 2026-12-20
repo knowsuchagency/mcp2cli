@@ -3,12 +3,11 @@
 import argparse
 import json
 import subprocess
-import sys
 
 import pytest
+from conftest import CLI
 
 import mcp2cli
-
 
 # ---------------------------------------------------------------------------
 # Unit tests: type mapping
@@ -439,7 +438,7 @@ class TestExtractGraphQLCommands:
 
 def _run(args, input_data=None, env=None):
     """Run mcp2cli as a subprocess."""
-    cmd = [sys.executable, "-m", "mcp2cli"] + args
+    cmd = [*CLI] + args
     result = subprocess.run(
         cmd,
         capture_output=True,

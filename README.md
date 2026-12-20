@@ -13,12 +13,45 @@
 ## Install
 
 ```bash
+pip install mcp2cli
+
 # Run directly without installing
 uvx mcp2cli --help
 
 # Or install globally
 uv tool install mcp2cli
 ```
+
+Version 4 ships a native Go executable in platform-specific Python wheels. No Go compiler or Python packages are required to run the installed CLI. `python -m mcp2cli` launches the same executable. The previous Python implementation is retained as a test reference, not installed as a library.
+
+Prebuilt targets: Linux (glibc 2.17+ or musl 1.2+), macOS 12+, and Windows, each on x86-64 and ARM64.
+
+## Gateway CLI comparison
+
+`ports/go` is the full CLI. `ports/rust` and `ports/effect` ([Effect](https://effect.website/) + [Alchemy Domain CLI](https://alchemy.run/domain/cli/)) are comparison implementations limited to MCP Streamable HTTP. The benchmark requests fresh discovery for each invocation.
+
+Build on Linux from the repository root with a C compiler, Go, Cargo and [Bun 1.5](https://bun.com/blog/bun-v1.5). `BUN=/path/to/bun` selects a specific compiler. `build/jit` is a standalone `bun build --compile` bundle; `build/aot` uses `bun compile` to generate machine code. Both use `--trim`.
+
+```sh
+ports/build.sh
+python3 ports/contract.py
+
+# Set MCP_URL and TOKEN in the environment rather than putting secrets in argv.
+build/go --mcp env:MCP_URL --auth-header X-API-Key:env:TOKEN --list --json --compact
+build/rust --mcp env:MCP_URL --auth-header X-API-Key:env:TOKEN --schema search
+build/aot --mcp env:MCP_URL --auth-header X-API-Key:env:TOKEN --json search --query example
+```
+
+Use only trusted endpoints and HTTPS outside loopback. The clients do not follow redirects. Tool descriptions and results are untrusted server output.
+
+To reproduce the live comparison on Linux, use a trusted Lasso `.omp/.mcp.json` with local `mailcal` and `automation` entries. No mailbox contents or workflows are requested. The harness reads tool names, the `dagu_read` schema and Dagu's reference index. It doesn't print gateway URLs, headers or payloads.
+
+```sh
+UV_PROJECT_ENVIRONMENT=build/reference uv sync --python 3.12 --frozen --group test --no-editable
+python3 ports/compare.py --config .omp/.mcp.json --rounds 5
+```
+
+Each workload gets one excluded warmup per client and a shuffled order each round. The harness checks results and reports medians for elapsed time, process CPU and peak RSS (`wait4`), excluding gateway resource use. Each invocation has a fresh home and cache; the OS file cache and upstream connections may be warm. Python uses its normal SDK and cache writes; on a fresh tool call it reconnects after discovery. This measures end-to-end CLI behavior, not language speed in isolation.
 
 ## AI Agent Skill
 
@@ -469,29 +502,19 @@ Subcommands and their flags are generated dynamically from the spec or MCP serve
 ## Development
 
 ```bash
-# Install with test + MCP deps
-uv sync --extra test
+# Build and test with Go 1.26
+mkdir -p build
+(cd ports/go && go test ./... && CGO_ENABLED=0 go build -o ../../build/mcp2cli .)
 
-# Run tests
-uv run pytest tests/ -v
+# Build a wheel for this machine and install it with the test dependencies
+uv build --wheel
+uv sync --group test --no-editable
 
-# Run just the token savings tests
-uv run pytest tests/test_token_savings.py -v -s
+# Run subprocess tests against Go and unit tests against the Python reference
+PYTHONPATH="$PWD/src" MCP2CLI_BINARY="$PWD/.venv/bin/mcp2cli" .venv/bin/python -m pytest tests/
 ```
 
-### MCP SDK compatibility
-
-mcp2cli works with **both major versions** of the MCP Python SDK (`mcp>=1.26,<3`),
-so it never forces a resolver conflict with other tools in the same environment.
-CI runs the suite against the declared floor, the latest 1.x, and the latest 2.x.
-
-The two majors differ in ways that matter to a client — v2 renamed model fields
-to snake_case, replaced `streamablehttp_client`, moved to `httpx2`, and dropped
-the session-id element from the transport tuple. Those differences are confined
-to a handful of helpers (`_mcp_attr`, `_mcp_dump`, `_streamable_streams`,
-`_list_tools_page`, `_resource_uri`, `_authorization_code_result`); the rest of
-the codebase is version-agnostic. The test fixtures speak the JSON-RPC wire
-protocol directly and import no SDK, so they hold across majors.
+To cross-compile, pass a platform tag, for example `uv build --wheel -Cplatform=win_arm64`. The target list is in `wheel_backend/go_wheel.py`. CI builds the wheels with `CGO_ENABLED=0`, installs them using pip, and checks both entry points. Publishing requires a matching `vX.Y.Z` tag. The `pypi` job uses the repository's `PYPI_TOKEN` secret, or PyPI Trusted Publishing if that secret is absent.
 
 ---
 

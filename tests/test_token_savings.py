@@ -15,12 +15,10 @@ The native approach pays the full schema cost on every turn regardless of usage.
 
 import json
 import subprocess
-import sys
 from pathlib import Path
 
 import tiktoken
-
-from conftest import PETSTORE_SPEC, REALISTIC_MCP_TOOLS
+from conftest import CLI, PETSTORE_SPEC, REALISTIC_MCP_TOOLS
 
 enc = tiktoken.get_encoding("cl100k_base")
 
@@ -333,7 +331,7 @@ class TestOpenAPITokenSavings:
         spec_file.write_text(json.dumps(PETSTORE_SPEC))
         try:
             r = subprocess.run(
-                [sys.executable, "-m", "mcp2cli", "--spec", str(spec_file),
+                [*CLI, "--spec", str(spec_file),
                  "--base-url", "http://unused", "--list"],
                 capture_output=True, text=True, encoding="utf-8", timeout=15,
             )
@@ -362,7 +360,7 @@ class TestOpenAPITokenSavings:
         spec_file.write_text(json.dumps(PETSTORE_SPEC))
         try:
             r = subprocess.run(
-                [sys.executable, "-m", "mcp2cli", "--spec", str(spec_file),
+                [*CLI, "--spec", str(spec_file),
                  "--base-url", "http://unused", "create-pet", "--help"],
                 capture_output=True, text=True, encoding="utf-8", timeout=15,
             )

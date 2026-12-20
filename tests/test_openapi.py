@@ -11,15 +11,16 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
+from conftest import CLI
 
 from mcp2cli import (
     CommandDef,
     ParamDef,
+    _collect_openapi_params,
     build_argparse,
     execute_openapi,
     extract_openapi_commands,
     load_openapi_spec,
-    _collect_openapi_params,
 )
 
 
@@ -147,9 +148,7 @@ class TestExecuteOpenAPI:
 
     def _run(self, petstore_server, *args) -> subprocess.CompletedProcess:
         cmd = [
-            sys.executable,
-            "-m",
-            "mcp2cli",
+            *CLI,
             "--spec",
             f"{petstore_server}/openapi.json",
             "--base-url",
@@ -209,9 +208,7 @@ class TestExecuteOpenAPI:
 
     def test_create_pet_stdin(self, petstore_server):
         cmd = [
-            sys.executable,
-            "-m",
-            "mcp2cli",
+            *CLI,
             "--spec",
             f"{petstore_server}/openapi.json",
             "--base-url",
@@ -232,9 +229,7 @@ class TestExecuteOpenAPI:
 
     def test_create_pet_stdin_merges_body_flags(self, petstore_server):
         cmd = [
-            sys.executable,
-            "-m",
-            "mcp2cli",
+            *CLI,
             "--spec",
             f"{petstore_server}/openapi.json",
             "--base-url",
@@ -258,9 +253,7 @@ class TestExecuteOpenAPI:
 
     def test_create_pet_stdin_invalid_json(self, petstore_server):
         cmd = [
-            sys.executable,
-            "-m",
-            "mcp2cli",
+            *CLI,
             "--spec",
             f"{petstore_server}/openapi.json",
             "--base-url",
@@ -302,7 +295,7 @@ class TestExecuteOpenAPI:
 
     def test_version(self, petstore_server):
         r = subprocess.run(
-            [sys.executable, "-m", "mcp2cli", "--version"],
+            [*CLI, "--version"],
             capture_output=True,
             text=True, encoding="utf-8",
             timeout=10,
@@ -312,7 +305,7 @@ class TestExecuteOpenAPI:
 
     def test_no_mode_shows_help(self):
         r = subprocess.run(
-            [sys.executable, "-m", "mcp2cli"],
+            [*CLI],
             capture_output=True,
             text=True, encoding="utf-8",
             timeout=10,
@@ -322,7 +315,7 @@ class TestExecuteOpenAPI:
 
     def test_mutual_exclusion(self, petstore_server):
         r = subprocess.run(
-            [sys.executable, "-m", "mcp2cli", "--spec", "x", "--mcp", "y", "--list"],
+            [*CLI, "--spec", "x", "--mcp", "y", "--list"],
             capture_output=True,
             text=True, encoding="utf-8",
             timeout=10,
@@ -962,7 +955,7 @@ class TestStrictBodySchemaOnTheWire:
 
     def _cmd(self, server, *args):
         return [
-            sys.executable, "-m", "mcp2cli",
+            *CLI,
             "--spec", f"{server}/openapi.json",
             "--base-url", server,
             *args,
@@ -1052,7 +1045,7 @@ def _run_form_command(tmp_path, media, args):
         spec_path = tmp_path / "openapi.json"
         spec_path.write_text(json.dumps(spec))
         return subprocess.run(
-            [sys.executable, "-m", "mcp2cli", "--spec", str(spec_path), "--json",
+            [*CLI, "--spec", str(spec_path), "--json",
              "create-message", *args],
             capture_output=True, text=True, timeout=15,
         )

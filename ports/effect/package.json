@@ -1,0 +1,14 @@
+{
+  "name": "mcp2cli-effect",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@alchemy.run/domain": "2.0.0-beta.88",
+    "@effect/platform-bun": "4.2.1",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.0",
+    "typescript": "^6.0.0"
+  }
+}

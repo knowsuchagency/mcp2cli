@@ -1,0 +1,195 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+// Keep the Python cache layout. A URL alone cannot identify a grant: even
+// the same client can hold both user and machine credentials.
+type oauthStore string
+
+func oauthHash(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return fmt.Sprintf("%x", h[:8])
+}
+
+func openOAuthStore(o options) (oauthStore, error) {
+	client := "dcr"
+	if o.oauthID != "" {
+		client = oauthHash(o.oauthID)
+	}
+	root := filepath.Join(cacheDir(), "oauth")
+	dir := filepath.Join(root, oauthHash(oauthSource(o))+"-"+client+"-"+oauthGrant(o))
+	for _, p := range []string{root, dir} {
+		if err := os.MkdirAll(p, 0700); err != nil {
+			return "", err
+		}
+		if err := secureOAuthPath(p, 0700); err != nil {
+			return "", err
+		}
+	}
+	for _, name := range []string{"tokens.json", "tokens_meta.json", "client.json", "discovery.json"} {
+		if err := secureOAuthPath(filepath.Join(dir, name), 0600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	return oauthStore(dir), nil
+}
+
+func secureOAuthPath(path string, perm os.FileMode) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if (perm == 0700 && !info.IsDir()) || (perm == 0600 && !info.Mode().IsRegular()) {
+		return fmt.Errorf("unsafe OAuth cache path: %s", path)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != perm {
+		return os.Chmod(path, perm)
+	}
+	return nil
+}
+
+func (s oauthStore) read(name string, dst any) bool {
+	data, err := os.ReadFile(filepath.Join(string(s), name))
+	return err == nil && json.Unmarshal(data, dst) == nil
+}
+
+func (s oauthStore) save(name string, value any) error {
+	path := filepath.Join(string(s), name)
+	if value == nil {
+		err := os.Remove(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return writePrivate(path, data)
+}
+
+type oauthClientInfo struct {
+	ID        string   `json:"client_id,omitempty"`
+	Secret    string   `json:"client_secret,omitempty"`
+	Name      string   `json:"client_name,omitempty"`
+	Method    string   `json:"token_endpoint_auth_method,omitempty"`
+	Redirects []string `json:"redirect_uris"`
+	Grants    []string `json:"grant_types"`
+	Responses []string `json:"response_types"`
+	Scope     string   `json:"scope,omitempty"`
+}
+
+type oauthTokens struct {
+	Access   string      `json:"access_token"`
+	Type     string      `json:"token_type"`
+	Refresh  string      `json:"refresh_token,omitempty"`
+	Lifetime json.Number `json:"expires_in,omitempty"`
+	Scope    string      `json:"scope,omitempty"`
+}
+
+type oauthExpiry struct {
+	At float64 `json:"expires_at"`
+}
+
+func oauthNow() float64 { return float64(time.Now().UnixNano()) / 1e9 }
+
+func (a *oauthRoundTripper) initialize() error {
+	s, err := openOAuthStore(a.o)
+	if err != nil {
+		return err
+	}
+	var c oauthClientInfo
+	if !s.read("client.json", &c) || c.ID == "" {
+		c = oauthClientInfo{}
+	}
+	if a.o.oauthID != "" {
+		c = oauthClientInfo{ID: a.o.oauthID, Secret: a.o.oauthSecret, Method: "none", Scope: a.o.oauthScope,
+			Grants: []string{"authorization_code", "refresh_token"}, Responses: []string{"code"}, Redirects: c.Redirects}
+		if a.machine {
+			c.Method = "client_secret_basic"
+		} else if c.Secret != "" {
+			c.Method = "client_secret_post"
+		}
+	}
+	if !a.machine && a.o.oauthRedirect != "" {
+		c.Redirects = []string{a.o.oauthRedirect}
+	}
+	if !a.machine && a.o.oauthID != "" {
+		if err := s.save("client.json", c); err != nil {
+			return err
+		}
+	}
+	tokens := oauthTokens{Type: "Bearer"}
+	if s.read("tokens.json", &tokens) && tokens.Access != "" && strings.EqualFold(tokens.Type, "Bearer") {
+		a.tokens = tokens
+		var expiry oauthExpiry
+		if s.read("tokens_meta.json", &expiry) {
+			a.expiry = expiry.At
+		}
+		var d oauthDiscovery
+		if s.read("discovery.json", &d) && d.Metadata.Token != "" && d.Metadata.Issuer != "" {
+			a.discovery = d
+		}
+	}
+	a.store, a.client = s, c
+	return nil
+}
+
+func (a *oauthRoundTripper) persist(t oauthTokens) error {
+	var expiry float64
+	var meta any
+	if t.Lifetime != "" {
+		seconds, err := t.Lifetime.Float64()
+		if err != nil {
+			return errors.New("invalid OAuth token lifetime")
+		}
+		expiry = oauthNow() + seconds
+		meta = oauthExpiry{At: expiry}
+	}
+	// A concurrent login can have dropped client.json on a busy port.
+	// Restore the registration that actually produced this grant.
+	if !a.machine {
+		if err := a.store.save("client.json", a.client); err != nil {
+			return err
+		}
+	}
+	var discovery any
+	if a.discovery.Metadata.Issuer != "" {
+		discovery = a.discovery
+	}
+	if err := a.store.save("discovery.json", discovery); err != nil {
+		return err
+	}
+	if err := a.store.save("tokens.json", t); err != nil {
+		return err
+	}
+	if err := a.store.save("tokens_meta.json", meta); err != nil {
+		return err
+	}
+	a.tokens, a.expiry = t, expiry
+	return nil
+}
+
+func (a *oauthRoundTripper) forgetGrant() error {
+	for _, name := range []string{"tokens.json", "tokens_meta.json", "discovery.json", "client.json"} {
+		if err := a.store.save(name, nil); err != nil {
+			return err
+		}
+	}
+	a.tokens, a.expiry, a.discovery = oauthTokens{}, 0, oauthDiscovery{}
+	if a.o.oauthID == "" {
+		a.client = oauthClientInfo{}
+	}
+	return nil
+}

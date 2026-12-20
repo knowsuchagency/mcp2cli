@@ -2,12 +2,12 @@
 
 import json
 import subprocess
-import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
+from conftest import CLI
 
 import mcp2cli
 from mcp2cli import extract_openapi_commands, resolve_refs
@@ -175,7 +175,7 @@ def _cli(tmp_path, spec, *argv, stdin=None):
         spec_path.write_text(json.dumps(spec), encoding="utf-8")
         spec = str(spec_path)
     return subprocess.run(
-        [sys.executable, "-m", "mcp2cli", "--spec", spec, *argv],
+        [*CLI, "--spec", spec, *argv],
         input=stdin, capture_output=True, text=True, timeout=30,
     )
 

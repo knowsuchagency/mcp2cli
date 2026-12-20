@@ -2,9 +2,9 @@
 
 import json
 import subprocess
-import sys
 
 import pytest
+from conftest import CLI
 
 from mcp2cli import _openapi_server_url
 
@@ -47,7 +47,7 @@ class TestServerVariables:
         spec_path = tmp_path / "spec.json"
         spec_path.write_text(json.dumps(spec))
         r = subprocess.run(
-            [sys.executable, "-m", "mcp2cli", "--spec", str(spec_path), "list-pets"],
+            [*CLI, "--spec", str(spec_path), "list-pets"],
             capture_output=True, text=True, timeout=15,
         )
         assert r.returncode == 0, r.stderr

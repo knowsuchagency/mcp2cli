@@ -1,31 +1,39 @@
 [project]
 name = "mcp2cli"
-version = "3.12.0"
-description = "Turn any MCP server or OpenAPI spec into a CLI"
+version = "4.0.0"
+description = "Turn any MCP server, OpenAPI spec, or GraphQL endpoint into a CLI"
 readme = "README.md"
 license = "MIT"
 authors = [
     { name = "Stephan Fitzpatrick", email = "stephan@knowsuchagency.com" }
 ]
 requires-python = ">=3.10"
-dependencies = [
-    "httpx",
-    # Works on both SDK majors; 1.26 is the floor we verify in CI, and the one
-    # where `streamable_http_client` + `create_mcp_http_client` are both present.
-    "mcp>=1.26,<3",
-    "pyyaml",
-]
+dependencies = []
 
-[project.optional-dependencies]
-test = ["pytest", "pytest-asyncio", "tiktoken"]
+[dependency-groups]
+# Only the reference implementation and test fixtures need the Python SDK.
+test = ["httpx", "mcp>=1.26,<3", "pyyaml", "pytest", "pytest-asyncio", "tiktoken"]
 
 [project.urls]
 Homepage = "https://github.com/knowsuchagency/mcp2cli"
 Repository = "https://github.com/knowsuchagency/mcp2cli"
 
-[project.scripts]
-mcp2cli = "mcp2cli:main"
-
 [build-system]
-requires = ["uv_build>=0.9.5,<0.10.0"]
-build-backend = "uv_build"
+requires = ["hatchling>=1.32.4,<2", "packaging>=24"]
+build-backend = "go_wheel"
+backend-path = ["wheel_backend"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["wheel_backend/mcp2cli"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/wheel_backend", "/ports/go/*.go", "/ports/go/go.mod", "/ports/go/go.sum"]
+
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "wheel_backend/**/*.py" },
+    { file = "ports/go/*.go" },
+    { file = "ports/go/go.mod" },
+    { file = "ports/go/go.sum" },
+]

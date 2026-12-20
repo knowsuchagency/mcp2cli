@@ -3,11 +3,11 @@
 import json
 import os
 import subprocess
-import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from conftest import CLI
 
 
 @pytest.fixture
@@ -65,7 +65,7 @@ def _run(tmp_path, server_url, content, *argv):
     spec_path.write_text(json.dumps(spec), encoding="utf-8")
     env = {**os.environ, "MCP2CLI_CACHE_DIR": str(tmp_path / "cache")}
     return subprocess.run(
-        [sys.executable, "-m", "mcp2cli", "--spec", str(spec_path), "--json", *argv],
+        [*CLI, "--spec", str(spec_path), "--json", *argv],
         capture_output=True,
         text=True,
         encoding="utf-8",

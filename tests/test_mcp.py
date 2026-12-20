@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import CLI
 
 MCP_SERVER = str(Path(__file__).parent / "mcp_test_server.py")
 
@@ -35,9 +36,7 @@ class TestMCPStdio:
 
     def _run(self, *args, stdin_data=None) -> subprocess.CompletedProcess:
         cmd = [
-            sys.executable,
-            "-m",
-            "mcp2cli",
+            *CLI,
             "--mcp-stdio",
             f"{sys.executable} {MCP_SERVER}",
             *args,
@@ -483,9 +482,7 @@ class TestMCPHTTP:
 
     def _run(self, url, *args) -> subprocess.CompletedProcess:
         cmd = [
-            sys.executable,
-            "-m",
-            "mcp2cli",
+            *CLI,
             "--mcp",
             url,
             *args,
@@ -584,9 +581,7 @@ class TestSessions:
         # Start
         r = subprocess.run(
             [
-                sys.executable,
-                "-m",
-                "mcp2cli",
+                *CLI,
                 "--mcp-stdio",
                 server,
                 "--root",
@@ -606,7 +601,7 @@ class TestSessions:
         try:
             # List
             r = subprocess.run(
-                [sys.executable, "-m", "mcp2cli", "--session-list"],
+                [*CLI, "--session-list"],
                 capture_output=True,
                 text=True, encoding="utf-8",
                 timeout=10,
@@ -618,9 +613,7 @@ class TestSessions:
             # Tool call via session
             r = subprocess.run(
                 [
-                    sys.executable,
-                    "-m",
-                    "mcp2cli",
+                    *CLI,
                     "--session",
                     name,
                     "echo",
@@ -636,7 +629,7 @@ class TestSessions:
 
             # List tools via session
             r = subprocess.run(
-                [sys.executable, "-m", "mcp2cli", "--session", name, "--list"],
+                [*CLI, "--session", name, "--list"],
                 capture_output=True,
                 text=True, encoding="utf-8",
                 timeout=10,
@@ -647,9 +640,7 @@ class TestSessions:
             # Resources via session
             r = subprocess.run(
                 [
-                    sys.executable,
-                    "-m",
-                    "mcp2cli",
+                    *CLI,
                     "--session",
                     name,
                     "--list-resources",
@@ -664,7 +655,7 @@ class TestSessions:
 
             # Prompts via session
             r = subprocess.run(
-                [sys.executable, "-m", "mcp2cli", "--session", name, "--list-prompts"],
+                [*CLI, "--session", name, "--list-prompts"],
                 capture_output=True,
                 text=True, encoding="utf-8",
                 timeout=10,
@@ -676,9 +667,7 @@ class TestSessions:
             # Completion via session
             r = subprocess.run(
                 [
-                    sys.executable,
-                    "-m",
-                    "mcp2cli",
+                    *CLI,
                     "--session",
                     name,
                     "--complete",
@@ -698,9 +687,7 @@ class TestSessions:
             # Roots survive serialization into the session daemon
             r = subprocess.run(
                 [
-                    sys.executable,
-                    "-m",
-                    "mcp2cli",
+                    *CLI,
                     "--session",
                     name,
                     "client-roots",
@@ -720,7 +707,7 @@ class TestSessions:
         finally:
             # Stop
             r = subprocess.run(
-                [sys.executable, "-m", "mcp2cli", "--session-stop", name],
+                [*CLI, "--session-stop", name],
                 capture_output=True,
                 text=True, encoding="utf-8",
                 timeout=10,
@@ -729,7 +716,7 @@ class TestSessions:
 
         # Verify stopped
         r = subprocess.run(
-            [sys.executable, "-m", "mcp2cli", "--session-list"],
+            [*CLI, "--session-list"],
             capture_output=True,
             text=True, encoding="utf-8",
             timeout=10,
@@ -743,9 +730,7 @@ class TestSessions:
 
         r = subprocess.run(
             [
-                sys.executable,
-                "-m",
-                "mcp2cli",
+                *CLI,
                 "--mcp-stdio",
                 server,
                 "--session-start",
@@ -760,7 +745,7 @@ class TestSessions:
 
         try:
             r = subprocess.run(
-                [sys.executable, "-m", "mcp2cli", "--session", name, "fail"],
+                [*CLI, "--session", name, "fail"],
                 capture_output=True,
                 text=True, encoding="utf-8",
                 timeout=10,
@@ -771,9 +756,7 @@ class TestSessions:
 
             machine = subprocess.run(
                 [
-                    sys.executable,
-                    "-m",
-                    "mcp2cli",
+                    *CLI,
                     "--json",
                     "--session",
                     name,
@@ -788,9 +771,7 @@ class TestSessions:
 
             structured = subprocess.run(
                 [
-                    sys.executable,
-                    "-m",
-                    "mcp2cli",
+                    *CLI,
                     "--session",
                     name,
                     "struct-only",
@@ -805,9 +786,7 @@ class TestSessions:
             # Successful calls still print to stdout and exit 0.
             r = subprocess.run(
                 [
-                    sys.executable,
-                    "-m",
-                    "mcp2cli",
+                    *CLI,
                     "--session",
                     name,
                     "echo",
@@ -822,7 +801,7 @@ class TestSessions:
             assert "still fine" in r.stdout
         finally:
             subprocess.run(
-                [sys.executable, "-m", "mcp2cli", "--session-stop", name],
+                [*CLI, "--session-stop", name],
                 capture_output=True,
                 text=True, encoding="utf-8",
                 timeout=10,
@@ -836,7 +815,7 @@ class TestConnectionErrors:
 
         env = {key: value for key, value in os.environ.items() if key != "MCP2CLI_DEBUG"}
         return subprocess.run(
-            [sys.executable, "-m", "mcp2cli", *args],
+            [*CLI, *args],
             capture_output=True,
             text=True, encoding="utf-8",
             timeout=30,
@@ -902,7 +881,7 @@ class TestConnectionErrors:
         env = {**os.environ, "MCP2CLI_DEBUG": "1"}
         r = subprocess.run(
             [
-                sys.executable, "-m", "mcp2cli",
+                *CLI,
                 "--mcp", "http://127.0.0.1:9/mcp", "--list",
                 "--transport", "streamable",
             ],
