@@ -30,6 +30,25 @@ def _mode(path):
     return path.stat().st_mode & 0o777
 
 
+def _seed_discovered_issuer(storage):
+    """Persist the issuer metadata a previous login would have discovered.
+
+    mcp 2.4 refreshes an expired token up front only when it knows the
+    issuer, so a cached token alone no longer triggers that refresh.
+    """
+    from mcp.shared.auth import OAuthMetadata
+
+    storage._discovery_path.write_text(json.dumps({
+        "auth_server_url": "https://example.com",
+        "oauth_metadata": OAuthMetadata(
+            issuer="https://example.com",
+            authorization_endpoint="https://example.com/authorize",
+            token_endpoint="https://example.com/token",
+        ).model_dump(mode="json", exclude_none=True),
+        "protected_resource_metadata": None,
+    }))
+
+
 def _sdk_httpx():
     """The httpx flavour the installed SDK is built on (v2 uses httpx2)."""
     from mcp.shared import _httpx_utils
@@ -1180,6 +1199,7 @@ def test_oauth_http_requests_use_sdk_auth(
         ))
 
     anyio.run(seed)
+    _seed_discovered_issuer(storage)
     if expired:
         storage._tokens_meta_path.write_text(json.dumps({"expires_at": 1}))
     provider = mcp2cli.build_oauth_provider(
@@ -1273,6 +1293,7 @@ def test_oauth_multipart_upload(expired, tmp_path, monkeypatch, capsys):
         ))
 
     anyio.run(seed)
+    _seed_discovered_issuer(storage)
     if expired:
         storage._tokens_meta_path.write_text(json.dumps({"expires_at": 1}))
     provider = mcp2cli.build_oauth_provider(
