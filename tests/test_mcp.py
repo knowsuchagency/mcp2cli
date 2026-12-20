@@ -424,6 +424,55 @@ class TestMCPStdio:
         }
 
 
+class TestAutoTransportFallback:
+    """`_streamable_then_sse`: SSE is only for a streamable handshake failure."""
+
+    @staticmethod
+    def _run(via_streamable, via_sse):
+        import anyio
+
+        import mcp2cli
+
+        async def main():
+            return await mcp2cli._streamable_then_sse(via_streamable, via_sse)
+
+        return anyio.run(main)
+
+    def test_handshake_failure_falls_back_to_sse(self):
+        async def streamable(on_connected):
+            raise ConnectionError("streamable handshake refused")
+
+        async def sse():
+            return "sse result"
+
+        assert self._run(streamable, sse) == "sse result"
+
+    def test_error_after_handshake_is_raised_without_sse(self):
+        sse_calls = []
+
+        async def streamable(on_connected):
+            on_connected()
+            raise ValueError("tool call failed")
+
+        async def sse():
+            sse_calls.append(1)
+            return "sse result"
+
+        with pytest.raises(ValueError, match="tool call failed"):
+            self._run(streamable, sse)
+        assert sse_calls == []
+
+    def test_streamable_result_skips_sse(self):
+        async def streamable(on_connected):
+            on_connected()
+            return "streamable result"
+
+        async def sse():
+            raise AssertionError("SSE must not run")
+
+        assert self._run(streamable, sse) == "streamable result"
+
+
 class TestMCPHTTP:
     """Tests for MCP HTTP transport.
 
@@ -487,6 +536,24 @@ class TestMCPHTTP:
         r = self._run(mcp_http_server, "--read-resource", "file:///test/doc.txt")
         assert r.returncode == 0
         assert "Hello from test document!" in r.stdout
+
+    def test_error_after_handshake_is_not_retried_over_sse(self, mcp_http_server):
+        """With --transport auto, only a failed streamable-http handshake may
+        fall back to SSE. A JSON-RPC error answered on a healthy streamable
+        connection must reach the user as is; retrying over SSE replaced it
+        with the SSE endpoint's own 405 (and would replay the request)."""
+        for transport in ("auto", "streamable"):
+            r = self._run(
+                mcp_http_server,
+                "--transport", transport,
+                "--read-resource", "file:///test/missing.txt",
+            )
+            assert r.returncode == 1, transport
+            assert "Resource not found: file:///test/missing.txt" in r.stderr, (
+                transport,
+                r.stderr,
+            )
+            assert "405" not in r.stderr, (transport, r.stderr)
 
     # --- Prompts (HTTP) ---
 

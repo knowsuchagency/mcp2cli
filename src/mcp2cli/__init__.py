@@ -4174,6 +4174,31 @@ def _quiet_windows_resets(fn):
     return _run
 
 
+async def _streamable_then_sse(via_streamable, via_sse):
+    """Run ``via_streamable``; fall back to ``via_sse`` only if it never connected.
+
+    ``--transport auto`` exists to cope with a server that does not speak
+    streamable-http. That shows up while the connection is being set up, so
+    ``via_streamable`` gets a ``connected`` callback and must call it once the
+    handshake (``session.initialize()``) has succeeded. After that point an
+    exception belongs to the request or to the live session (a JSON-RPC error,
+    a tool timeout, a dropped connection). Retrying it over SSE would hide the
+    real error behind an unrelated SSE failure and could run the request twice.
+    """
+    connected = False
+
+    def _mark_connected():
+        nonlocal connected
+        connected = True
+
+    try:
+        return await via_streamable(_mark_connected)
+    except Exception:
+        if connected:
+            raise
+    return await via_sse()
+
+
 def _run_mcp_clean(fn, source: str):
     """Run an MCP coroutine, reporting failures as one clean error line.
 
@@ -4302,12 +4327,14 @@ def run_mcp_http(
 
         headers = dict(auth_headers) if auth_headers else None
 
-        async def _with_streamable():
+        async def _with_streamable(on_connected=None):
             async with _streamable_streams(
                 url, headers=headers, auth=oauth_provider
             ) as (read, write):
                 async with ClientSession(read, write, list_roots_callback=_roots_callback()) as session:
                     await session.initialize()
+                    if on_connected:
+                        on_connected()
                     return await _mcp_session(
                         session,
                         tool_name,
@@ -4350,10 +4377,7 @@ def run_mcp_http(
         elif transport == "streamable":
             return await _with_streamable()
         else:  # auto
-            try:
-                return await _with_streamable()
-            except Exception:
-                return await _with_sse()
+            return await _streamable_then_sse(_with_streamable, _with_sse)
 
     rc = _run_mcp_clean(_run, url)
     if rc:
@@ -5211,8 +5235,10 @@ def _run_session_daemon(config_json: str):
     async def _daemon():
         from mcp import ClientSession
 
-        async def _run_with_session(session):
+        async def _run_with_session(session, on_connected=None):
             await session.initialize()
+            if on_connected:
+                on_connected()
 
             # Publish metadata only once the endpoint is listening: the
             # starter polls this file, and a client must never be pointed at
@@ -5358,13 +5384,13 @@ def _run_session_daemon(config_json: str):
         else:
             headers = dict(auth_headers) if auth_headers else None
 
-            async def _via_streamable():
+            async def _via_streamable(on_connected=None):
                 async with _streamable_streams(source, headers=headers) as (
                     read,
                     write,
                 ):
                     async with ClientSession(read, write, list_roots_callback=_roots_callback(roots)) as session:
-                        await _run_with_session(session)
+                        await _run_with_session(session, on_connected)
 
             async def _via_sse():
                 from mcp.client.sse import sse_client
@@ -5378,10 +5404,7 @@ def _run_session_daemon(config_json: str):
             elif transport == "streamable":
                 await _via_streamable()
             else:
-                try:
-                    await _via_streamable()
-                except Exception:
-                    await _via_sse()
+                await _streamable_then_sse(_via_streamable, _via_sse)
 
     anyio.run(_quiet_windows_resets(_daemon))
 
@@ -5676,12 +5699,14 @@ def _fetch_mcp_tools(
 
             headers = dict(auth_headers) if auth_headers else None
 
-            async def _via_streamable():
+            async def _via_streamable(on_connected=None):
                 async with _streamable_streams(
                     source, headers=headers, auth=oauth_provider
                 ) as (read, write):
                     async with ClientSession(read, write, list_roots_callback=_roots_callback()) as session:
                         await session.initialize()
+                        if on_connected:
+                            on_connected()
                         await _extract_tools(session)
 
             async def _via_sse():
@@ -5700,10 +5725,7 @@ def _fetch_mcp_tools(
             elif transport == "streamable":
                 await _via_streamable()
             else:  # auto
-                try:
-                    await _via_streamable()
-                except Exception:
-                    await _via_sse()
+                await _streamable_then_sse(_via_streamable, _via_sse)
 
     _run_mcp_clean(_run, source)
     return tools_result
