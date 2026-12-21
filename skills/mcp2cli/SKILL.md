@@ -150,7 +150,7 @@ mcp2cli --mcp https://mcp.example.com/sse \
 mcp2cli --mcp https://mcp.example.com/sse --oauth --oauth-scope "read write" --list
 ```
 
-Tokens are cached in `~/.cache/mcp2cli/oauth/` and refreshed automatically.
+By default, OAuth credentials live in `~/.cache/mcp2cli/oauth/` or the `oauth/` subdirectory of `MCP2CLI_CACHE_DIR`. Tokens refresh automatically. Set `MCP2CLI_AUTH_DIR` to a dedicated private directory for logins and locks. In a sandbox, allow writes there and use the same path for login and later commands. Changing it selects a separate store without moving existing logins.
 
 #### Check a saved login
 

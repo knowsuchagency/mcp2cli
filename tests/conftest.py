@@ -362,6 +362,7 @@ def _clean_cache(monkeypatch):
     """Give the CLI and every child daemon the same isolated directories."""
     root = _short_tmp_dir()
     monkeypatch.setenv("MCP2CLI_CACHE_DIR", str(root / "cache"))
+    monkeypatch.delenv("MCP2CLI_AUTH_DIR", raising=False)
     monkeypatch.setenv("MCP2CLI_CONFIG_DIR", str(root / "config"))
     yield
     shutil.rmtree(root, ignore_errors=True)

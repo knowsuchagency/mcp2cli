@@ -101,9 +101,17 @@ mcp2cli --spec ./openapi.json --base-url https://api.example.com --oauth --list
 
 Tokens are cached in `~/.cache/mcp2cli/oauth/` and refresh automatically. Each server, client ID and grant type has its own cache. Concurrent calls share a refresh, so they don't spend the same rotating refresh token twice. For a client ID you supply, the OAuth cache remembers the callback URI but not your client secret. Dynamically registered clients still need their server-issued credentials on disk.
 
+Set `MCP2CLI_AUTH_DIR` to keep OAuth credentials and refresh locks in a dedicated directory. For example, a sandbox can mount this directory separately from the disposable cache.
+
+```bash
+export MCP2CLI_AUTH_DIR="$HOME/.local/state/mcp2cli/auth"
+```
+
+Use the same setting for login and later commands. On Unix, use a private directory (mode `0700`). An unset or empty value keeps the existing `oauth/` directory under `MCP2CLI_CACHE_DIR`. Switching directories leaves existing logins in place and does not copy them.
+
 #### Scripts, agents and CI
 
-Run the login once from a terminal, using the same account and cache directory as the script:
+Run the login once from a terminal, using the same account and OAuth directory as the script:
 
 ```bash
 mcp2cli --mcp https://mcp.example.com/mcp --oauth --auth-login

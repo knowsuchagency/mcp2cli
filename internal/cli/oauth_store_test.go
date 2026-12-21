@@ -15,6 +15,67 @@ import (
 	"time"
 )
 
+// Keep an inherited auth directory out of tests that isolate the cache.
+func TestMain(m *testing.M) {
+	if err := os.Unsetenv("MCP2CLI_AUTH_DIR"); err != nil {
+		panic(err)
+	}
+	m.Run()
+}
+
+func TestOAuthDirectoryOverride(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("MCP2CLI_CACHE_DIR", cache)
+	o := options{endpoint: "https://example.test/mcp", oauthID: "app"}
+	a := oauthTransport(o, nil).(*oauthRoundTripper)
+	if err := a.initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(string(a.store)) != filepath.Join(cache, "oauth") {
+		t.Fatal("default cache location changed")
+	}
+	if err := a.persist(oauthTokens{Access: "original", Type: "Bearer"}); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), "credentials")
+	t.Setenv("MCP2CLI_AUTH_DIR", root)
+	if err := a.initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(string(a.store)) != root || a.tokens.Access != "" {
+		t.Fatal("custom directory inherited a cached login")
+	}
+	if err := a.persist(oauthTokens{Access: "separate", Type: "Bearer"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MCP2CLI_CACHE_DIR", t.TempDir())
+	if err := a.initialize(); err != nil || a.tokens.Access != "separate" {
+		t.Fatal("changing the cache lost the separate login", err)
+	}
+	t.Setenv("MCP2CLI_CACHE_DIR", cache)
+	t.Setenv("MCP2CLI_AUTH_DIR", "")
+	if err := a.initialize(); err != nil || a.tokens.Access != "original" {
+		t.Fatal("default login was changed", err)
+	}
+}
+
+func TestOAuthDirectoryRejectsSharedRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission bits")
+	}
+	root := t.TempDir()
+	if err := os.Chmod(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MCP2CLI_AUTH_DIR", root)
+	if _, err := openOAuthStore(options{endpoint: "https://example.test/mcp"}); err == nil {
+		t.Fatal("accepted a shared directory")
+	}
+	if info, err := os.Stat(root); err != nil || info.Mode().Perm() != 0755 {
+		t.Fatal("changed permissions on the supplied directory")
+	}
+}
+
 func TestOAuthStaticClientCache(t *testing.T) {
 	t.Setenv("MCP2CLI_CACHE_DIR", t.TempDir())
 	o := options{endpoint: "https://example.test/api", oauthFlow: "authorization_code", oauthID: "caller", oauthSecret: "current-secret"}
