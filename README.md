@@ -130,6 +130,8 @@ on. That page will fail to load â€” nothing is listening on the loopback port â€
 expected; only its address matters, because it carries the `code` and `state` parameters.
 PKCE and state verification are unchanged, so paste the URL unmodified.
 
+If another application occupies the cached callback port, mcp2cli reserves a free port during the same login. A dynamic client registers the new URI before opening the browser. Canceling the login keeps the previous registration. An explicit `--oauth-redirect-uri` always uses the requested port.
+
 ### Secrets from environment or files
 
 Sensitive values (`--auth-header` values, `--oauth-client-id`, `--oauth-client-secret`) support
@@ -458,6 +460,7 @@ Options:
   --oauth-client-id ID    OAuth client ID (supports env:/file: prefixes)
   --oauth-client-secret S OAuth client secret (supports env:/file: prefixes)
   --oauth-scope SCOPE     OAuth scope(s) to request
+  --oauth-redirect-uri URI  Use a fixed loopback callback URI for login
   --oauth-manual-callback Print the auth URL and read the redirect from stdin
                           (for hosts with no reachable browser)
   --cache-key KEY         Custom cache key

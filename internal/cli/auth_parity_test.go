@@ -151,7 +151,7 @@ func TestOAuthCallbackOverride(t *testing.T) {
 	if err := a.initialize(); err != nil {
 		t.Fatal(err)
 	}
-	redirect, ln, err := a.callbackListener()
+	redirect, ln, err := a.callbackListener(t.Context(), net.ListenConfig{Control: exclusiveSocketControl})
 	if ln != nil {
 		ln.Close()
 		t.Fatal("manual login opened a listener")

@@ -3,13 +3,17 @@ package cli
 import (
 	"os"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
+
+const addressInUse = windows.WSAEADDRINUSE
 
 const createNoWindow = 0x08000000
 
 var sessionProcessAttrs = &syscall.SysProcAttr{CreationFlags: createNoWindow | syscall.CREATE_NEW_PROCESS_GROUP}
 
-func sessionSocketControl(_, _ string, raw syscall.RawConn) error {
+func exclusiveSocketControl(_, _ string, raw syscall.RawConn) error {
 	// Winsock defines SO_EXCLUSIVEADDRUSE as ~SO_REUSEADDR.
 	var sockErr error
 	err := raw.Control(func(fd uintptr) {
