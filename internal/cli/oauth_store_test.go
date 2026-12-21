@@ -94,7 +94,7 @@ func TestOAuthReadOnlyGrant(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	fresh := oauthTransport(o, nil).(*oauthRoundTripper)
-	if got, err := fresh.access(ctx, ""); err != nil || got != "usable" {
+	if got, err := fresh.access(ctx, ""); err != nil || got.token != "usable" {
 		t.Fatalf("cached access blocked by another writer: %v", err)
 	}
 	if after, err := os.Stat(path); err != nil || !os.SameFile(before, after) || before.Mode() != after.Mode() {
@@ -162,7 +162,7 @@ func TestOAuthProcessRefresh(t *testing.T) {
 	defer cancel()
 	if endpoint := os.Getenv(childURL); endpoint != "" {
 		a := oauthTransport(options{endpoint: endpoint}, nil).(*oauthRoundTripper)
-		if got, err := a.access(ctx, ""); err != nil || got != "AT2" {
+		if got, err := a.access(ctx, ""); err != nil || got.token != "AT2" {
 			t.Fatalf("child refresh failed: %v", err)
 		}
 		return
@@ -219,7 +219,7 @@ func TestOAuthProcessRefresh(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if got, err := a.access(ctx, ""); err != nil || got != "AT2" || a.tokens.Refresh != "RT2" || calls.Load() != 1 {
+	if got, err := a.access(ctx, ""); err != nil || got.token != "AT2" || a.tokens.Refresh != "RT2" || calls.Load() != 1 {
 		t.Fatalf("failed to reuse rotated grant: %v (%d refresh requests)", err, calls.Load())
 	}
 }

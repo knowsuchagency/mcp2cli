@@ -462,7 +462,7 @@ Options:
                           (for hosts with no reachable browser)
   --cache-key KEY         Custom cache key
   --cache-ttl SECONDS     Cache TTL (default: 3600)
-  --refresh               Bypass cache
+  --refresh               Bypass cached discovery data (OAuth tokens refresh automatically)
   --list                  List available subcommands
   --search PATTERN        Search tools by name or description (implies --list)
   --schema TOOL           Print one MCP tool's raw definition (inputSchema,

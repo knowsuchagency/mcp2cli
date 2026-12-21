@@ -197,8 +197,49 @@ func TestOAuthMachineScopeAndReplay(t *testing.T) {
 	}
 	o.oauthFlow = "authorization_code"
 	a := oauthTransport(o, nil).(*oauthRoundTripper)
-	if got, err := a.access(context.Background(), ""); err != nil || got != "" {
+	if got, err := a.access(context.Background(), ""); err != nil || got.token != "" {
 		t.Fatal("machine grant leaked into user grant", err)
+	}
+}
+
+func TestOAuthRejectedFreshAccess(t *testing.T) {
+	t.Setenv("MCP2CLI_CACHE_DIR", t.TempDir())
+	var refreshes, requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			refreshes.Add(1)
+			fmt.Fprint(w, `{"access_token":"fresh","refresh_token":"rotated","expires_in":3600}`)
+			return
+		}
+		requests.Add(1)
+		if r.Header.Get("Authorization") != "Bearer fresh" {
+			t.Error("expected the proactively refreshed token")
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	o := options{endpoint: srv.URL + "/mcp", oauthID: "app", noninteractive: true}
+	a := oauthTransport(o, nil).(*oauthRoundTripper)
+	if err := a.initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.persist(oauthTokens{Access: "expired", Type: "Bearer", Refresh: "original", Lifetime: "0"}); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodGet, o.endpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := a.RoundTrip(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if !errors.Is(err, errLoginRequired) || refreshes.Load() != 1 || requests.Load() != 1 {
+		t.Fatalf("got %v after %d refreshes and %d resource calls", err, refreshes.Load(), requests.Load())
+	}
+	a.reload(false)
+	if a.tokens.Refresh != "rotated" {
+		t.Error("lost the rotated refresh token")
 	}
 }
 
@@ -226,7 +267,7 @@ func TestOAuthRefreshRejections(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := a.access(context.Background(), "")
-			if got != "" || (err == nil) != tc.clear {
+			if got.token != "" || (err == nil) != tc.clear {
 				t.Fatalf("wrong rejection handling: %v", err)
 			}
 			for _, name := range []string{"tokens.json", "client.json", "tokens_meta.json", "discovery.json"} {
