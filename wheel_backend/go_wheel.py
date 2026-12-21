@@ -36,7 +36,7 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
         subprocess.run(
             [
                 "go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
-                "-ldflags", f"-s -w -X main.version={builder.metadata.version}",
+                "-ldflags", f"-s -w -X github.com/knowsuchagency/mcp2cli/v4/internal/cli.version={builder.metadata.version}",
                 "-o", str(binary), ".",
             ],
             env=dict(os.environ, GOOS=goos, GOARCH=goarch, CGO_ENABLED="0", GOWORK="off"),
