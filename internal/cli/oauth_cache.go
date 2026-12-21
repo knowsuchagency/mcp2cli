@@ -21,12 +21,35 @@ func oauthHash(s string) string {
 	return fmt.Sprintf("%x", h[:8])
 }
 
+func oauthDir() (string, error) {
+	root := os.Getenv("MCP2CLI_AUTH_DIR")
+	if root == "" {
+		return filepath.Join(cacheDir(), "oauth"), nil
+	}
+	// Never chmod a shared directory supplied by the caller.
+	root = filepath.Clean(root)
+	info, err := os.Lstat(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return root, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+		return "", fmt.Errorf("MCP2CLI_AUTH_DIR must be a private directory: %s", root)
+	}
+	return root, nil
+}
+
 func openOAuthStore(o options) (oauthStore, error) {
 	client := "dcr"
 	if o.oauthID != "" {
 		client = oauthHash(o.oauthID)
 	}
-	root := filepath.Join(cacheDir(), "oauth")
+	root, err := oauthDir()
+	if err != nil {
+		return "", err
+	}
 	dir := filepath.Join(root, oauthHash(oauthSource(o))+"-"+client+"-"+oauthGrant(o))
 	for _, p := range []string{root, dir} {
 		if err := os.MkdirAll(p, 0700); err != nil {
