@@ -71,6 +71,9 @@ Options:
   --session-list         List all active sessions with PID and alive/dead status
   --oauth                 Enable OAuth (authorization code + PKCE flow)
   --auth-login            Authenticate and verify credentials without calling a tool
+  --auth-status           Check the local login offline (valid, refreshable, absent)
+  --auth-logout           Delete the local login for this server, client ID and flow
+  --oauth-flow TYPE       auto (default), authorization_code or client_credentials
   --oauth-client-id ID    OAuth client ID (supports env:/file: prefixes)
   --oauth-client-secret S OAuth client secret (supports env:/file: prefixes)
   --oauth-scope SCOPE     OAuth scope(s) to request
@@ -149,7 +152,19 @@ mcp2cli --mcp https://mcp.example.com/sse --oauth --oauth-scope "read write" --l
 
 Tokens are cached in `~/.cache/mcp2cli/oauth/` and refreshed automatically.
 
-If an unattended command exits with code 3, show the user the login command from stderr and wait for them to authenticate. Don't repeatedly retry the command or open a browser without permission. `--auth-login` explicitly requests a login, for example `mcp2cli @jira --auth-login`. On a headless host the user can add `--oauth-manual-callback`.
+#### Check a saved login
+
+Run `mcp2cli @name --auth-status` or use the original source and OAuth flags. The check runs offline, so it cannot detect server-side revocation.
+
+| Output | Exit | Next step |
+| --- | --- | --- |
+| `valid` | 0 | Run the requested command. |
+| `refreshable` | 0 | Run the command and let the client renew the token. |
+| `absent` | 3 | Ask the user to sign in with `mcp2cli @name --auth-login` for that connection. |
+
+For exit 3 from a normal command, show the login command from stderr and wait for the user. On a headless host the user can add `--oauth-manual-callback`. Avoid repeated retries or opening a browser without permission.
+
+Use `mcp2cli @name --auth-logout` only when the user requests logout. It removes the selected local login. Server tokens and running sessions can remain active. A machine client can still report `refreshable` after logout because it can obtain a new token with its secret.
 
 ### Transport selection (MCP HTTP only)
 
@@ -398,9 +413,10 @@ When the user asks to create a skill from an MCP server, OpenAPI spec, or GraphQ
    ```bash
    uvx mcp2cli bake create myapi \
      --mcp https://target.example.com/sse \
-     --auth-header "Authorization:Bearer env:MYAPI_TOKEN" \
-     --exclude "delete-*" --methods GET,POST
+     --oauth --exclude "delete-*"
    ```
+
+   For an OAuth connection, teach the generated skill to check `mcp2cli @myapi --auth-status` and let the user complete any required login. For a static bearer header, use `--auth-header "Authorization:env:MYAPI_AUTHORIZATION"` instead of `--oauth`. The variable must contain the complete header value, including the `Bearer ` prefix.
 
 5. **Install** the wrapper into the skill's scripts directory:
    ```bash

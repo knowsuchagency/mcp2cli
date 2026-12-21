@@ -24,7 +24,8 @@ type options struct {
 	sessionName, sessionStart, sessionStop, readResource, getPrompt, complete                 string
 	oauthID, oauthSecret, oauthName, oauthScope, oauthRedirect, oauthFlow                     string
 	loginEndpoint, loginID, loginSecret                                                       string
-	authLogin, noninteractive                                                                 bool
+	authAction                                                                                authAction
+	noninteractive                                                                            bool
 	auth, env, roots, promptArgs, original                                                    []string
 	top, ttl, head                                                                            int
 	list, compact, verbose, json, pretty, raw                                                 bool
@@ -77,7 +78,7 @@ func (o *options) flags() *flag.FlagSet {
 	fs.StringVar(&o.oauthRedirect, "oauth-redirect-uri", "", "Override callback `URI`")
 	fs.StringVar(&o.oauthFlow, "oauth-flow", "auto", "auto, authorization_code, client_credentials")
 	fs.BoolVar(&o.oauthManual, "oauth-manual-callback", false, "Read redirect URL on stdin instead of opening a listener")
-	fs.BoolVar(&o.authLogin, "auth-login", false, "Log in now, even without a terminal, and exit (otherwise a required browser login exits 3 without a terminal)")
+	o.authFlags(fs)
 	fs.StringVar(&o.cacheKey, "cache-key", "", "Custom cache key")
 	fs.IntVar(&o.ttl, "cache-ttl", 3600, "Cache lifetime in seconds")
 	fs.BoolVar(&o.refresh, "refresh", false, "Ignore cached discovery data")
@@ -165,23 +166,27 @@ func parseOptions(args []string) (options, []string, error) {
 			return o, nil, errors.New("invalid env format: expected KEY=VALUE")
 		}
 	}
-	for _, pair := range o.auth {
-		if _, _, err := authPair(pair); err != nil {
-			return o, nil, err
-		}
-	}
 	o.oauth = o.oauth || o.oauthID != "" || o.oauthSecret != ""
-	if o.authLogin && !o.oauth {
-		return o, nil, errors.New("--auth-login requires --oauth or --oauth-client-id")
+	if o.authAction != "" && !o.oauth {
+		return o, nil, fmt.Errorf("--%s requires --oauth or --oauth-client-id", o.authAction)
 	}
 	if o.oauth {
-		o.noninteractive = !o.authLogin && !o.oauthManual &&
+		o.noninteractive = o.authAction != authLogin && !o.oauthManual &&
 			(!term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stderr.Fd())))
 		// Keep references, not their resolved values, for any diagnostic.
 		o.loginEndpoint, o.loginID, o.loginSecret = o.endpoint, o.oauthID, o.oauthSecret
 	}
 	o.list = o.list || o.search != ""
-	for _, p := range []*string{&o.endpoint, &o.oauthID, &o.oauthSecret} {
+	refs := []*string{&o.endpoint, &o.oauthID}
+	if !o.offlineAuth() {
+		for _, pair := range o.auth {
+			if _, _, err := authPair(pair); err != nil {
+				return o, nil, err
+			}
+		}
+		refs = append(refs, &o.oauthSecret)
+	}
+	for _, p := range refs {
 		if *p != "" {
 			v, err := resolve(*p)
 			if err != nil {
@@ -227,8 +232,10 @@ func run(args []string) error {
 	case o.showHelp:
 		o.usage()
 		return nil
-	case o.authLogin:
+	case o.authAction == authLogin:
 		err = o.login()
+	case o.offlineAuth():
+		err = o.runOfflineAuth()
 	case o.sessionList || o.sessionStart != "" || o.sessionStop != "":
 		err = runSessions(o)
 	case o.sessionName != "":
@@ -392,10 +399,10 @@ func runMCP(o options, args []string) error {
 // Main runs the command and exits with its CLI status on failure.
 func Main() {
 	if err := run(os.Args[1:]); err != nil {
-		if err != toolError {
+		if err != toolError && !errors.Is(err, errGrantAbsent) {
 			fmt.Fprintln(os.Stderr, "Error:", termSafe(err.Error()))
 		}
-		if errors.Is(err, errLoginRequired) {
+		if errors.Is(err, errLoginRequired) || errors.Is(err, errGrantAbsent) {
 			os.Exit(3)
 		}
 		if os.Getenv("MCP2CLI_DEBUG") != "" {

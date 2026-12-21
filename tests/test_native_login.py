@@ -6,6 +6,7 @@ import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 
@@ -242,6 +243,14 @@ def test_explicit_login_and_scope_step_up(server, manual):
     assert server.forms[0]["code"] == ["code"]
     assert server.requests[-1] == ("GET", "/mcp", "Bearer stored")
     server.requests.clear()
+    root = Path(os.environ["MCP2CLI_CACHE_DIR"]) / "oauth"
+    meta, = root.glob("*/tokens_meta.json")
+    original = meta.read_bytes()
+    meta.write_text('{"expires_at": 1}')
+    result = cli(*args, "--auth-status")
+    assert (result.returncode, result.stdout, result.stderr) == (0, "refreshable\n", "")
+    assert not server.requests
+    meta.write_bytes(original)
     server.scope = True
     result = cli(*args, "--list")
     assert result.returncode == 3
@@ -268,3 +277,47 @@ def test_explicit_login_and_scope_step_up(server, manual):
     assert result.returncode == 3
     assert result.stderr.endswith("--oauth-client-id native --auth-login\n")
     assert [f["grant_type"] for f in server.forms] == [["authorization_code"], ["refresh_token"]]
+
+
+@pytest.mark.parametrize("source", ["--mcp", "--graphql", "--spec"])
+def test_offline_login_lifecycle(server, source, monkeypatch):
+    root = Path(os.environ["MCP2CLI_CACHE_DIR"]) / "oauth"
+    user = [source, server.endpoint, "--oauth-client-id", "native"]
+    result = cli(*user, "--auth-status")
+    assert (result.returncode, result.stdout, result.stderr) == (3, "absent\n", "")
+    assert not root.exists() and not server.requests
+
+    monkeypatch.setenv("MCP2CLI_TEST_SECRET", "private")
+    machine = [*user, "--oauth-client-secret", "env:MCP2CLI_TEST_SECRET"]
+    assert cli(*machine, "--auth-login").returncode == 0
+    server.requests.clear()
+    monkeypatch.delenv("MCP2CLI_TEST_SECRET")
+    record, = root.glob("*/tokens.json")
+    # Ordinary login scrubs legacy client secrets. Status must be read-only.
+    legacy = record.with_name("client.json")
+    legacy.write_text('{"client_secret": "legacy"}')
+    legacy.chmod(0o600)
+    before = {p.name: p.read_bytes() for p in record.parent.iterdir()}
+    assert cli(*user, "--auth-status").stdout == "absent\n"
+    result = cli(*machine, "--auth-header", "X-Secret:env:MISSING_HEADER", "--auth-status")
+    assert (result.returncode, result.stdout, result.stderr) == (0, "valid\n", "")
+    assert {p.name: p.read_bytes() for p in record.parent.iterdir()} == before
+    assert cli(*user, "--auth-logout").returncode == 0
+    assert record.exists()
+    for _ in range(2):
+        assert cli(*machine, "--auth-logout").returncode == 0
+        assert not list(record.parent.glob("*.json"))
+    result = cli(*user, "--oauth-flow", "client_credentials", "--auth-status")
+    assert (result.returncode, result.stdout) == (0, "refreshable\n")
+    assert not server.requests
+
+
+def test_offline_baked_status_and_conflicting_actions(server):
+    assert cli("bake", "create", "demo", "--mcp", server.endpoint, "--oauth").returncode == 0
+    assert cli("@demo", "--auth-status").stdout == "absent\n"
+    assert cli("@demo", "--auth-logout").returncode == 0
+    for action in ["--auth-status", "--auth-logout"]:
+        assert cli("--mcp", server.endpoint, action).returncode != 0
+        assert cli("@demo", action, "--auth-login").returncode != 0
+    assert cli("@demo", "--auth-status", "--auth-logout").returncode != 0
+    assert not server.requests

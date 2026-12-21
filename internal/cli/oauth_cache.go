@@ -28,24 +28,30 @@ func openOAuthStore(o options) (oauthStore, error) {
 	}
 	root := filepath.Join(cacheDir(), "oauth")
 	dir := filepath.Join(root, oauthHash(oauthSource(o))+"-"+client+"-"+oauthGrant(o))
+	readOnly := o.authAction == authStatus
 	for _, p := range []string{root, dir} {
-		if err := os.MkdirAll(p, 0700); err != nil {
-			return "", err
-		}
-		if err := secureOAuthPath(p, 0700); err != nil {
+		if err := secureOAuthPath(p, 0700, readOnly); err != nil {
 			return "", err
 		}
 	}
 	for _, name := range []string{"tokens.json", "tokens_meta.json", "client.json", "discovery.json"} {
-		if err := secureOAuthPath(filepath.Join(dir, name), 0600); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := secureOAuthPath(filepath.Join(dir, name), 0600, readOnly); err != nil {
 			return "", err
 		}
 	}
 	return oauthStore(dir), nil
 }
 
-func secureOAuthPath(path string, perm os.FileMode) error {
+func secureOAuthPath(path string, perm os.FileMode, readOnly bool) error {
+	if perm == 0700 && !readOnly {
+		if err := os.MkdirAll(path, perm); err != nil {
+			return err
+		}
+	}
 	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) && (readOnly || perm == 0600) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -54,6 +60,9 @@ func secureOAuthPath(path string, perm os.FileMode) error {
 	}
 	// Owner-only, read-only caches need no chmod to use a valid grant.
 	if runtime.GOOS != "windows" && info.Mode().Perm()&^perm != 0 {
+		if readOnly {
+			return fmt.Errorf("OAuth cache path must be private: %s", path)
+		}
 		return os.Chmod(path, perm)
 	}
 	return nil
@@ -143,7 +152,7 @@ func (a *oauthRoundTripper) reload(locked bool) {
 		c = oauthClientInfo{}
 	}
 	if a.o.oauthID != "" {
-		if c.Secret != "" {
+		if c.Secret != "" && !a.o.offlineAuth() {
 			// Legacy cleanup is best effort. Never delay a valid token, nor
 			// overwrite a callback another process saved while we read.
 			if locked {
