@@ -52,7 +52,8 @@ func secureOAuthPath(path string, perm os.FileMode) error {
 	if (perm == 0700 && !info.IsDir()) || (perm == 0600 && !info.Mode().IsRegular()) {
 		return fmt.Errorf("unsafe OAuth cache path: %s", path)
 	}
-	if runtime.GOOS != "windows" && info.Mode().Perm() != perm {
+	// Owner-only, read-only caches need no chmod to use a valid grant.
+	if runtime.GOOS != "windows" && info.Mode().Perm()&^perm != 0 {
 		return os.Chmod(path, perm)
 	}
 	return nil
@@ -109,11 +110,40 @@ func (a *oauthRoundTripper) initialize() error {
 	if err != nil {
 		return err
 	}
+	a.store = s
+	a.reload(false)
+	return nil
+}
+
+// Static client credentials come from the caller every time. Only the
+// callback port needs to survive a restart; DCR needs the full registration.
+func (s oauthStore) saveRedirects(redirects []string) error {
+	if len(redirects) == 0 {
+		return s.save("client.json", nil)
+	}
+	return s.save("client.json", struct {
+		Redirects []string `json:"redirect_uris"`
+	}{redirects})
+}
+
+func (a *oauthRoundTripper) reload(locked bool) {
+	s := a.store
 	var c oauthClientInfo
-	if !s.read("client.json", &c) || c.ID == "" {
+	if !s.read("client.json", &c) {
 		c = oauthClientInfo{}
 	}
 	if a.o.oauthID != "" {
+		if c.Secret != "" {
+			// Legacy cleanup is best effort. Never delay a valid token, nor
+			// overwrite a callback another process saved while we read.
+			if locked {
+				_ = s.saveRedirects(c.Redirects)
+			} else if unlock, err := s.tryLock(); err == nil {
+				defer unlock()
+				a.reload(true)
+				return
+			}
+		}
 		c = oauthClientInfo{ID: a.o.oauthID, Secret: a.o.oauthSecret, Method: "none", Scope: a.o.oauthScope,
 			Grants: []string{"authorization_code", "refresh_token"}, Responses: []string{"code"}, Redirects: c.Redirects}
 		if a.machine {
@@ -121,15 +151,14 @@ func (a *oauthRoundTripper) initialize() error {
 		} else if c.Secret != "" {
 			c.Method = "client_secret_post"
 		}
+	} else if c.ID == "" {
+		c = oauthClientInfo{}
 	}
 	if !a.machine && a.o.oauthRedirect != "" {
 		c.Redirects = []string{a.o.oauthRedirect}
 	}
-	if !a.machine && a.o.oauthID != "" {
-		if err := s.save("client.json", c); err != nil {
-			return err
-		}
-	}
+	a.client = c
+	a.tokens, a.expiry, a.discovery = oauthTokens{}, 0, oauthDiscovery{}
 	tokens := oauthTokens{Type: "Bearer"}
 	if s.read("tokens.json", &tokens) && tokens.Access != "" && strings.EqualFold(tokens.Type, "Bearer") {
 		a.tokens = tokens
@@ -142,8 +171,6 @@ func (a *oauthRoundTripper) initialize() error {
 			a.discovery = d
 		}
 	}
-	a.store, a.client = s, c
-	return nil
 }
 
 func (a *oauthRoundTripper) persist(t oauthTokens) error {
@@ -157,10 +184,12 @@ func (a *oauthRoundTripper) persist(t oauthTokens) error {
 		expiry = oauthNow() + seconds
 		meta = oauthExpiry{At: expiry}
 	}
-	// A concurrent login can have dropped client.json on a busy port.
-	// Restore the registration that actually produced this grant.
-	if !a.machine {
+	if a.o.oauthID == "" {
 		if err := a.store.save("client.json", a.client); err != nil {
+			return err
+		}
+	} else if !a.machine {
+		if err := a.store.saveRedirects(a.client.Redirects); err != nil {
 			return err
 		}
 	}

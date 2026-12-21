@@ -72,6 +72,10 @@ func (h *mcpHTTP) request(ctx context.Context, method string, data []byte) (*htt
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		var failure *oauthFailure
+		if errors.As(err, &failure) {
+			return nil, failure
+		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -84,7 +88,11 @@ func (h *mcpHTTP) request(ctx context.Context, method string, data []byte) (*htt
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		resp.Body.Close()
 		if resp.StatusCode == 401 || resp.StatusCode == 403 {
-			return nil, fmt.Errorf("HTTP %d — the server rejected the request; pass credentials with --auth-header 'Name:Value' or use the --oauth-* options", resp.StatusCode)
+			err := fmt.Errorf("HTTP %d — the server rejected the request; pass credentials with --auth-header 'Name:Value' or use the --oauth-* options", resp.StatusCode)
+			if _, ok := client.Transport.(*oauthRoundTripper); ok && resp.Request != nil && strings.HasPrefix(resp.Request.Header.Get("Authorization"), "Bearer ") {
+				return nil, &oauthFailure{err}
+			}
+			return nil, err
 		}
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}

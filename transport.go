@@ -150,7 +150,8 @@ func connectMCP(ctx context.Context, o options) (mcpClient, error) {
 	}
 	c, err := connect(o.transport == "sse")
 	// Never retry discovery or calls: they may already have had side effects.
-	if err != nil && ctx.Err() == nil && (o.transport == "auto" || o.transport == "") {
+	var failure *oauthFailure
+	if err != nil && ctx.Err() == nil && !errors.As(err, &failure) && (o.transport == "auto" || o.transport == "") {
 		c, err = connect(true)
 	}
 	if err != nil {

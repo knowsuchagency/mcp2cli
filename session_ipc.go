@@ -93,9 +93,10 @@ type sessionRequest struct {
 }
 
 type sessionResponse struct {
-	ID     json.RawMessage `json:"id"`
-	Result json.RawMessage `json:"result,omitempty"`
-	Error  string          `json:"error,omitempty"`
+	ID        json.RawMessage `json:"id"`
+	Result    json.RawMessage `json:"result,omitempty"`
+	Error     string          `json:"error,omitempty"`
+	LoginHint string          `json:"loginHint,omitempty"`
 }
 
 func (c sessionClient) rpc(ctx context.Context, method string, params, out any) error {
@@ -105,6 +106,9 @@ func (c sessionClient) rpc(ctx context.Context, method string, params, out any) 
 			return ctx.Err()
 		}
 		return fmt.Errorf("session '%s' is not reachable: %w", c.name, err)
+	}
+	if response.LoginHint != "" {
+		return fmt.Errorf("%w. Run: %s", errLoginRequired, response.LoginHint)
 	}
 	if response.Error != "" {
 		return errors.New(response.Error)
@@ -151,9 +155,10 @@ func (c sessionClient) exchange(ctx context.Context, method string, params any, 
 }
 
 type sessionServer struct {
-	client   mcpClient
-	token    string
-	dispatch sync.Mutex
+	client    mcpClient
+	token     string
+	loginHint string
+	dispatch  sync.Mutex
 }
 
 func (s *sessionServer) serve(ctx context.Context, l net.Listener) error {
@@ -222,6 +227,10 @@ func (s *sessionServer) handle(ctx context.Context, r sessionRequest) (sessionRe
 		if err := s.client.rpc(ctx, r.Method, params, &resp.Result); err != nil {
 			resp.Result = nil
 			resp.Error = err.Error()
+			if errors.Is(err, errLoginRequired) {
+				resp.Error = errLoginRequired.Error()
+				resp.LoginHint = s.loginHint
+			}
 		}
 	default:
 		resp.Error = "Unknown method: " + r.Method

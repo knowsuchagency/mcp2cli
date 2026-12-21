@@ -39,7 +39,6 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
                 "-ldflags", f"-s -w -X main.version={builder.metadata.version}",
                 "-o", str(binary), ".",
             ],
-            cwd="ports/go",
             env=dict(os.environ, GOOS=goos, GOARCH=goarch, CGO_ENABLED="0", GOWORK="off"),
             check=True,
         )

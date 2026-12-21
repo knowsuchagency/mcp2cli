@@ -5,10 +5,7 @@ mkdir -p build
 cc -O2 -Wall -Wextra ports/measure.c -o build/measure
 bun=$(command -v "${BUN:-bun}")
 case "$bun" in /*) ;; *) bun="$PWD/$bun" ;; esac
-(
-    cd ports/go
-    CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o ../../build/go .
-)
+CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o build/go .
 (
     cd ports/rust
     cargo build --locked --release

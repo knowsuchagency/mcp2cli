@@ -10,6 +10,9 @@ Turn any MCP server, OpenAPI spec, or GraphQL endpoint into a CLI at runtime. No
 ## Install
 
 ```bash
+# Go 1.26+, no Python required
+go install github.com/knowsuchagency/mcp2cli/v4@latest
+
 # Run directly (no install needed)
 uvx mcp2cli --help
 
@@ -67,6 +70,7 @@ Options:
   --session-stop NAME    Stop a named session daemon (sends SIGTERM)
   --session-list         List all active sessions with PID and alive/dead status
   --oauth                 Enable OAuth (authorization code + PKCE flow)
+  --auth-login            Authenticate and verify credentials without calling a tool
   --oauth-client-id ID    OAuth client ID (supports env:/file: prefixes)
   --oauth-client-secret S OAuth client secret (supports env:/file: prefixes)
   --oauth-scope SCOPE     OAuth scope(s) to request
@@ -125,7 +129,7 @@ mcp2cli --mcp https://mcp.example.com/sse \
   search --query "test"
 ```
 
-### OAuth authentication (MCP HTTP only)
+### OAuth authentication (MCP HTTP, OpenAPI and GraphQL)
 
 ```bash
 # Authorization code + PKCE (opens browser)
@@ -141,6 +145,8 @@ mcp2cli --mcp https://mcp.example.com/sse --oauth --oauth-scope "read write" --l
 ```
 
 Tokens are cached in `~/.cache/mcp2cli/oauth/` and refreshed automatically.
+
+If an unattended command exits with code 3, show the user the login command from stderr and wait for them to authenticate. Don't repeatedly retry the command or open a browser without permission. `--auth-login` explicitly requests a login, for example `mcp2cli @jira --auth-login`. On a headless host the user can add `--oauth-manual-callback`.
 
 ### Transport selection (MCP HTTP only)
 

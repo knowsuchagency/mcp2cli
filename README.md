@@ -12,6 +12,27 @@
 
 ## Install
 
+### Go
+
+With Go 1.26 or later, install directly from the GitHub module. No Python or PyPI required.
+
+```bash
+go install github.com/knowsuchagency/mcp2cli/v4@latest
+mcp2cli --version
+```
+
+Go puts `mcp2cli` in `GOBIN` or, by default, `$(go env GOPATH)/bin`. Add that directory to your `PATH` if your shell can't find the command. Replace `@latest` with `@v4.1.0` to pin a release.
+
+To build from a checkout instead:
+
+```bash
+git clone https://github.com/knowsuchagency/mcp2cli.git
+cd mcp2cli
+go install .
+```
+
+### pip or uv
+
 ```bash
 pip install mcp2cli
 
@@ -25,33 +46,6 @@ uv tool install mcp2cli
 Version 4 ships a native Go executable in platform-specific Python wheels. No Go compiler or Python packages are required to run the installed CLI. `python -m mcp2cli` launches the same executable. The previous Python implementation is retained as a test reference, not installed as a library.
 
 Prebuilt targets: Linux (glibc 2.17+ or musl 1.2+), macOS 12+, and Windows, each on x86-64 and ARM64.
-
-## Gateway CLI comparison
-
-`ports/go` is the full CLI. `ports/rust` and `ports/effect` ([Effect](https://effect.website/) + [Alchemy Domain CLI](https://alchemy.run/domain/cli/)) are comparison implementations limited to MCP Streamable HTTP. The benchmark requests fresh discovery for each invocation.
-
-Build on Linux from the repository root with a C compiler, Go, Cargo and [Bun 1.5](https://bun.com/blog/bun-v1.5). `BUN=/path/to/bun` selects a specific compiler. `build/jit` is a standalone `bun build --compile` bundle; `build/aot` uses `bun compile` to generate machine code. Both use `--trim`.
-
-```sh
-ports/build.sh
-python3 ports/contract.py
-
-# Set MCP_URL and TOKEN in the environment rather than putting secrets in argv.
-build/go --mcp env:MCP_URL --auth-header X-API-Key:env:TOKEN --list --json --compact
-build/rust --mcp env:MCP_URL --auth-header X-API-Key:env:TOKEN --schema search
-build/aot --mcp env:MCP_URL --auth-header X-API-Key:env:TOKEN --json search --query example
-```
-
-Use only trusted endpoints and HTTPS outside loopback. The clients do not follow redirects. Tool descriptions and results are untrusted server output.
-
-To reproduce the live comparison on Linux, use a trusted Lasso `.omp/.mcp.json` with local `mailcal` and `automation` entries. No mailbox contents or workflows are requested. The harness reads tool names, the `dagu_read` schema and Dagu's reference index. It doesn't print gateway URLs, headers or payloads.
-
-```sh
-UV_PROJECT_ENVIRONMENT=build/reference uv sync --python 3.12 --frozen --group test --no-editable
-python3 ports/compare.py --config .omp/.mcp.json --rounds 5
-```
-
-Each workload gets one excluded warmup per client and a shuffled order each round. The harness checks results and reports medians for elapsed time, process CPU and peak RSS (`wait4`), excluding gateway resource use. Each invocation has a fresh home and cache; the OS file cache and upstream connections may be warm. Python uses its normal SDK and cache writes; on a fresh tool call it reconnects after discovery. This measures end-to-end CLI behavior, not language speed in isolation.
 
 ## AI Agent Skill
 
@@ -113,10 +107,20 @@ mcp2cli --graphql https://api.example.com/graphql --oauth --oauth-scope "read wr
 mcp2cli --spec ./openapi.json --base-url https://api.example.com --oauth --list
 ```
 
-Tokens are cached in `~/.cache/mcp2cli/oauth/` and refresh automatically when they expire.
-Each server URL, client ID and grant type has a separate cache. Dynamic registration has
-its own entry. Older caches keyed only by URL cannot reliably identify the client that
-received a token, so you may need to sign in once after upgrading.
+Tokens are cached in `~/.cache/mcp2cli/oauth/` and refresh automatically. Each server, client ID and grant type has its own cache. Concurrent calls share a refresh, so they don't spend the same rotating refresh token twice. For a client ID you supply, the OAuth cache remembers the callback URI but not your client secret. Dynamically registered clients still need their server-issued credentials on disk.
+
+#### Scripts, agents and CI
+
+Run the login once from a terminal, using the same account and cache directory as the script:
+
+```bash
+mcp2cli --mcp https://mcp.example.com/mcp --oauth --auth-login
+mcp2cli --mcp https://mcp.example.com/mcp --oauth --list
+```
+
+When stdin or stderr isn't a terminal, a command that needs browser consent exits with **code 3** and prints a login command on stderr. Cached tokens, refreshes and client credentials still work unattended. `--auth-login` explicitly allows a browser login and checks that the server accepts the credentials. For a saved connection, use `mcp2cli @name --auth-login`. With `--transport auto`, a failed login no longer starts a second login over SSE.
+
+Thanks to [@andreeyka](https://github.com/andreeyka) for identifying these OAuth problems and contributing the Python fixes and locking proposal ([#166](https://github.com/knowsuchagency/mcp2cli/pull/166), [#167](https://github.com/knowsuchagency/mcp2cli/issues/167), [#168](https://github.com/knowsuchagency/mcp2cli/pull/168), [#169](https://github.com/knowsuchagency/mcp2cli/pull/169)) that informed the Go implementation.
 
 #### Headless hosts — no browser on the machine running mcp2cli
 
@@ -459,6 +463,7 @@ Options:
   --root PATH|FILE_URI    Expose a filesystem root to an MCP server (repeatable)
   --complete SPEC         Complete an MCP prompt or resource-template argument
   --oauth                 Enable OAuth (authorization code + PKCE flow)
+  --auth-login            Authenticate and verify credentials without calling a tool
   --oauth-client-id ID    OAuth client ID (supports env:/file: prefixes)
   --oauth-client-secret S OAuth client secret (supports env:/file: prefixes)
   --oauth-scope SCOPE     OAuth scope(s) to request
@@ -504,7 +509,8 @@ Subcommands and their flags are generated dynamically from the spec or MCP serve
 ```bash
 # Build and test with Go 1.26
 mkdir -p build
-(cd ports/go && go test ./... && CGO_ENABLED=0 go build -o ../../build/mcp2cli .)
+go test ./...
+CGO_ENABLED=0 go build -o build/mcp2cli .
 
 # Build a wheel for this machine and install it with the test dependencies
 uv build --wheel
