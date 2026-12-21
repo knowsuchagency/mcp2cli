@@ -46,6 +46,12 @@ func validateOAuth(o options) error {
 		return errors.New("OAuth requires an HTTP URL (use --base-url with local spec files)")
 	}
 	if oauthGrant(o) == "client_credentials" {
+		if o.offlineAuth() {
+			if o.oauthID == "" {
+				return errors.New("--oauth-flow=client_credentials requires --oauth-client-id")
+			}
+			return nil
+		}
 		if o.oauthID == "" || o.oauthSecret == "" {
 			return errors.New("--oauth-flow=client_credentials requires both --oauth-client-id and --oauth-client-secret")
 		}

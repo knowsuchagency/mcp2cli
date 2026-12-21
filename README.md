@@ -114,6 +114,20 @@ When stdin or stderr isn't a terminal, a command that needs browser consent exit
 
 Thanks to [@andreeyka](https://github.com/andreeyka) for identifying these OAuth problems and contributing the Python fixes and locking proposal ([#166](https://github.com/knowsuchagency/mcp2cli/pull/166), [#167](https://github.com/knowsuchagency/mcp2cli/issues/167), [#168](https://github.com/knowsuchagency/mcp2cli/pull/168), [#169](https://github.com/knowsuchagency/mcp2cli/pull/169)) that informed the Go implementation.
 
+#### Check or remove a local login
+
+```bash
+mcp2cli @name --auth-status
+mcp2cli @name --auth-logout
+```
+
+Use one auth action at a time with a saved connection or the original source and OAuth flags. Both commands run offline and skip client secret and header resolution.
+
+- `--auth-status` prints `valid` or `refreshable` and exits 0, or prints `absent` and exits 3. It reads the local cache without changing it. It cannot detect server-side revocation.
+- `--auth-logout` removes only the local login for the selected server, client ID and grant type. Repeating it is safe. It does not revoke tokens on the server or stop running sessions.
+
+For a machine client, use `--oauth-flow client_credentials --oauth-client-id ID` to select the login without supplying a secret. Its status is `refreshable` even after logout because the client can request a new token when given its secret.
+
 #### Headless hosts — no browser on the machine running mcp2cli
 
 The default authorization-code flow starts a callback server on `127.0.0.1`, which only
@@ -455,6 +469,9 @@ Options:
   --complete SPEC         Complete an MCP prompt or resource-template argument
   --oauth                 Enable OAuth (authorization code + PKCE flow)
   --auth-login            Authenticate and verify credentials without calling a tool
+  --auth-status           Check the local login offline (valid, refreshable, absent)
+  --auth-logout           Delete the local login for this server, client ID and flow
+  --oauth-flow TYPE       auto (default), authorization_code or client_credentials
   --oauth-client-id ID    OAuth client ID (supports env:/file: prefixes)
   --oauth-client-secret S OAuth client secret (supports env:/file: prefixes)
   --oauth-scope SCOPE     OAuth scope(s) to request
