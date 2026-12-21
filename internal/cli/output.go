@@ -13,8 +13,37 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
+
+// termSafe removes the control characters in server-supplied text, keeping
+// newline and tab, so escape sequences (cursor moves, OSC 8 links, OSC 52
+// clipboard writes) never reach a terminal. A CRLF becomes a newline; a lone
+// CR is dropped, since it can return to the start of a line and overwrite it.
+func termSafe(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
+			return r
+		}
+		return -1
+	}, s)
+}
+
+func isTerminal(f *os.File) bool {
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+// printText writes a text result. Piped output keeps its exact bytes for the
+// programs reading it; a terminal gets it without control characters.
+func printText(text string) {
+	if isTerminal(os.Stdout) {
+		text = termSafe(text)
+	}
+	fmt.Println(text)
+}
 
 func authPair(pair string) (string, string, error) {
 	k, v, ok := strings.Cut(pair, ":")
@@ -63,7 +92,7 @@ func (o options) httpResult(resp *http.Response) error {
 func (o options) emit(v any) error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetEscapeHTML(false)
-	if info, err := os.Stdout.Stat(); o.pretty || (err == nil && info.Mode()&os.ModeCharDevice != 0 && !o.raw) {
+	if o.pretty || (isTerminal(os.Stdout) && !o.raw) {
 		enc.SetIndent("", "  ")
 	}
 	return enc.Encode(v)
@@ -77,7 +106,7 @@ func limit(n, length int) int {
 func (o options) writeResult(data any) error {
 	if o.raw && !o.json {
 		if text, ok := data.(string); ok {
-			fmt.Println(text)
+			printText(text)
 			return nil
 		}
 		o.pretty = false
@@ -88,7 +117,7 @@ func (o options) writeResult(data any) error {
 		if decode([]byte(text), &parsed) == nil {
 			data = parsed
 		} else if !o.json {
-			fmt.Println(text)
+			printText(text)
 			return nil
 		}
 	}
@@ -200,7 +229,7 @@ func hasParam(params []parameter, name string) bool {
 	return slices.ContainsFunc(params, func(p parameter) bool { return p.Name == name })
 }
 func (o options) help(t tool, params []parameter, body bool) {
-	fmt.Printf("usage: %s %s [options]\n%s\n\n", o.program(), t.alias, t.Description)
+	fmt.Printf("usage: %s %s [options]\n%s\n\n", o.program(), termSafe(t.alias), termSafe(t.Description))
 	if o.spec == "" && o.graphql == "" && !hasParam(params, "schema") {
 		fmt.Println("  --schema  Print the raw tool definition")
 	}
@@ -218,9 +247,9 @@ func (o options) help(t tool, params []parameter, body bool) {
 		if p.Required {
 			label += " (required)"
 		}
-		fmt.Printf("  %-35s %s", label, p.Description)
+		fmt.Printf("  %-35s %s", termSafe(label), termSafe(p.Description))
 		if len(p.Choices) > 0 {
-			fmt.Printf(" %v", p.Choices)
+			fmt.Printf(" %s", termSafe(fmt.Sprint(p.Choices)))
 		}
 		fmt.Println()
 	}
@@ -324,17 +353,19 @@ func (o options) listRows(rows []object) error {
 	}
 	for _, title := range titles {
 		if title != "" {
-			fmt.Printf("\n%s:\n", title)
+			fmt.Printf("\n%s:\n", termSafe(title))
 		}
 		for _, row := range groups[title] {
 			desc, _ := row["description"].(string)
+			desc = termSafe(desc)
+			name := termSafe(fmt.Sprint(row["name"]))
 			switch {
 			case o.spec != "":
-				fmt.Printf("  %-45s %-6s %s\n", row["name"], row["method"], formatDescription(desc, o.verbose, 110, 54, 60))
+				fmt.Printf("  %-45s %-6s %s\n", name, row["method"], formatDescription(desc, o.verbose, 110, 54, 60))
 			case o.graphql != "":
-				fmt.Printf("  %-40s  %s\n", row["name"], formatDescription(desc, o.verbose, 100, 42, 60))
+				fmt.Printf("  %-40s  %s\n", name, formatDescription(desc, o.verbose, 100, 42, 60))
 			default:
-				fmt.Printf("  %-40s  %s\n", row["name"], formatDescription(desc, o.verbose, 110, 42, 70))
+				fmt.Printf("  %-40s  %s\n", name, formatDescription(desc, o.verbose, 110, 42, 70))
 			}
 		}
 	}

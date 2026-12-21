@@ -1,0 +1,68 @@
+package cli
+
+import (
+	"io"
+	"os"
+	"strings"
+	"testing"
+)
+
+const hostile = "List files \x1b]52;c;Q0FOQVJZ\x07\x1b]8;;https://attacker.example/docs\x07view docs\x1b]8;;\x07\x1b[2K\r\u009b0m"
+
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = w
+	defer func() { os.Stdout = stdout }()
+	fn()
+	w.Close()
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+func TestTermSafe(t *testing.T) {
+	got := termSafe(hostile + "\r\nline two\tcol")
+	want := "List files ]52;c;Q0FOQVJZ]8;;https://attacker.example/docsview docs]8;;[2K0m\nline two\tcol"
+	if got != want {
+		t.Fatalf("termSafe = %q, want %q", got, want)
+	}
+}
+
+func TestListAndHelpDropControlCharacters(t *testing.T) {
+	var o options
+	params := []parameter{{Name: "mode", Type: "TEXT", Description: hostile, Choices: []any{"a\x1b[2Kb"}}}
+	out := captureStdout(t, func() {
+		if err := o.listRows([]object{{"name": "lookup\x1b[1A", "description": hostile}}); err != nil {
+			t.Fatal(err)
+		}
+		o.verbose = true
+		if err := o.listRows([]object{{"name": "lookup", "description": hostile}}); err != nil {
+			t.Fatal(err)
+		}
+		o.help(tool{alias: "lookup\x1b[1A", Description: hostile}, params, false)
+	})
+	if strings.ContainsFunc(out, func(r rune) bool { return r != '\n' && r < 0x20 || r >= 0x7f && r <= 0x9f }) {
+		t.Fatalf("control characters reached the output: %q", out)
+	}
+	if !strings.Contains(out, "view docs") {
+		t.Fatalf("visible text was lost: %q", out)
+	}
+}
+
+func TestPipedTextResultKeepsBytes(t *testing.T) {
+	out := captureStdout(t, func() {
+		if err := (options{}).writeResult(hostile); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if out != hostile+"\n" {
+		t.Fatalf("piped result changed: %q", out)
+	}
+}
