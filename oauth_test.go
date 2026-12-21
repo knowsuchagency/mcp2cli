@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -243,6 +244,13 @@ func TestOAuthConfidentialClientNewGrant(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/token":
+			if r.FormValue("grant_type") == "refresh_token" {
+				if r.FormValue("refresh_token") != "old" {
+					t.Error("unexpected refresh token")
+				}
+				http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+				return
+			}
 			if r.FormValue("client_id") != "explicit" || r.FormValue("client_secret") != "secret" || r.FormValue("grant_type") != "authorization_code" || r.Header.Get("Authorization") != "" {
 				t.Error("expected client_secret_post for confidential code grant")
 			}
@@ -289,6 +297,76 @@ func TestOAuthConfidentialClientNewGrant(t *testing.T) {
 	}
 	if restarted.tokens.Access != "new" || restarted.tokens.Refresh != "" || restarted.expiry != 0 {
 		t.Fatal("fresh grant inherited stale refresh token or expiry")
+	}
+}
+
+func TestOAuthFailureStopsAutoFallback(t *testing.T) {
+	for _, scenario := range []string{"registration", "denied", "busy", "noninteractive", "token exchange"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Setenv("MCP2CLI_CACHE_DIR", t.TempDir())
+			var posts, gets, grants atomic.Int32
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/mcp":
+					if r.Method == "GET" {
+						gets.Add(1)
+					} else {
+						posts.Add(1)
+					}
+					w.WriteHeader(http.StatusUnauthorized)
+				case "/register", "/token":
+					grants.Add(1)
+					http.Error(w, `{"error":"access_denied"}`, http.StatusBadRequest)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer s.Close()
+			o := options{endpoint: s.URL + "/mcp", transport: "auto", oauth: true, oauthID: "explicit"}
+			expected := 0
+			switch scenario {
+			case "registration":
+				o.oauthID = ""
+				expected = 1
+			case "denied":
+				o.oauthManual = true
+				r, w, err := os.Pipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer r.Close()
+				fmt.Fprintln(w, "error=access_denied")
+				w.Close()
+				previous := os.Stdin
+				os.Stdin = r
+				defer func() { os.Stdin = previous }()
+			case "busy":
+				ln, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer ln.Close()
+				o.oauthRedirect = "http://" + ln.Addr().String() + "/callback"
+			case "noninteractive":
+				o.noninteractive = true
+			case "token exchange":
+				o.oauthSecret = "not-a-real-secret"
+				expected = 1
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_, err := connectMCP(ctx, o)
+			var failure *oauthFailure
+			if !errors.As(err, &failure) || ctx.Err() != nil || posts.Load() != 1 || gets.Load() != 0 || int(grants.Load()) != expected {
+				t.Fatalf("unexpected auth retry: err=%v, POST=%d GET=%d grants=%d", err, posts.Load(), gets.Load(), grants.Load())
+			}
+			if scenario == "denied" && !strings.Contains(err.Error(), "access_denied") {
+				t.Fatal(err)
+			}
+			if scenario == "noninteractive" && !errors.Is(err, errLoginRequired) {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

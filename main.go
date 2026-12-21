@@ -11,16 +11,20 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+
+	"golang.org/x/term"
 )
 
 // Release wheels set this from project metadata with -ldflags -X.
-var version = "4.0.0"
+var version = "4.1.0"
 
 type options struct {
 	endpoint, transport, search, order, schema                                                string
 	spec, baseURL, graphql, stdio, fields, cacheKey                                           string
 	sessionName, sessionStart, sessionStop, readResource, getPrompt, complete                 string
 	oauthID, oauthSecret, oauthName, oauthScope, oauthRedirect, oauthFlow                     string
+	loginEndpoint, loginID, loginSecret                                                       string
+	authLogin, noninteractive                                                                 bool
 	auth, env, roots, promptArgs, original                                                    []string
 	top, ttl, head                                                                            int
 	list, compact, verbose, json, pretty, raw                                                 bool
@@ -73,6 +77,7 @@ func (o *options) flags() *flag.FlagSet {
 	fs.StringVar(&o.oauthRedirect, "oauth-redirect-uri", "", "Override callback `URI`")
 	fs.StringVar(&o.oauthFlow, "oauth-flow", "auto", "auto, authorization_code, client_credentials")
 	fs.BoolVar(&o.oauthManual, "oauth-manual-callback", false, "Read redirect URL on stdin instead of opening a listener")
+	fs.BoolVar(&o.authLogin, "auth-login", false, "Log in now, even without a terminal, and exit (otherwise a required browser login exits 3 without a terminal)")
 	fs.StringVar(&o.cacheKey, "cache-key", "", "Custom cache key")
 	fs.IntVar(&o.ttl, "cache-ttl", 3600, "Cache lifetime in seconds")
 	fs.BoolVar(&o.refresh, "refresh", false, "Ignore cached discovery data")
@@ -166,6 +171,15 @@ func parseOptions(args []string) (options, []string, error) {
 		}
 	}
 	o.oauth = o.oauth || o.oauthID != "" || o.oauthSecret != ""
+	if o.authLogin && !o.oauth {
+		return o, nil, errors.New("--auth-login requires --oauth or --oauth-client-id")
+	}
+	if o.oauth {
+		o.noninteractive = !o.authLogin && !o.oauthManual &&
+			(!term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stderr.Fd())))
+		// Keep references, not their resolved values, for any diagnostic.
+		o.loginEndpoint, o.loginID, o.loginSecret = o.endpoint, o.oauthID, o.oauthSecret
+	}
 	o.list = o.list || o.search != ""
 	for _, p := range []*string{&o.endpoint, &o.oauthID, &o.oauthSecret} {
 		if *p != "" {
@@ -190,7 +204,11 @@ func run(args []string) error {
 		case "bake":
 			return runBake(args[1:])
 		case "__daemon":
-			return runDaemon()
+			err := runDaemon()
+			if errors.Is(err, errLoginRequired) {
+				return errLoginRequired
+			}
+			return err
 		}
 	}
 	args, baked, err := expandBaked(args)
@@ -209,17 +227,23 @@ func run(args []string) error {
 	case o.showHelp:
 		o.usage()
 		return nil
+	case o.authLogin:
+		err = o.login()
 	case o.sessionList || o.sessionStart != "" || o.sessionStop != "":
-		return runSessions(o)
+		err = runSessions(o)
 	case o.sessionName != "":
-		return runMCP(o, rest)
+		err = runMCP(o, rest)
 	case o.spec != "":
-		return runOpenAPI(o, rest)
+		err = runOpenAPI(o, rest)
 	case o.graphql != "":
-		return runGraphQL(o, rest)
+		err = runGraphQL(o, rest)
 	default:
-		return runMCP(o, rest)
+		err = runMCP(o, rest)
 	}
+	if errors.Is(err, errLoginRequired) && o.sessionName == "" {
+		return fmt.Errorf("%w for %s. Run: %s", errLoginRequired, o.loginTarget(), o.loginHint())
+	}
+	return err
 }
 
 type mcpClient interface {
@@ -369,6 +393,9 @@ func main() {
 	if err := run(os.Args[1:]); err != nil {
 		if err != toolError {
 			fmt.Fprintln(os.Stderr, "Error:", err)
+		}
+		if errors.Is(err, errLoginRequired) {
+			os.Exit(3)
 		}
 		if os.Getenv("MCP2CLI_DEBUG") != "" {
 			fmt.Fprintln(os.Stderr, "Traceback (Go):")

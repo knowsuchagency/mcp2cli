@@ -28,8 +28,12 @@ func TestMCPCommandPaths(t *testing.T) {
 }
 
 func TestMCPHTTPRootsDuringCall(t *testing.T) {
-	for _, mode := range []string{"streamable", "auto", "sse"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		mode   string
+		status int
+	}{{"streamable", 0}, {"auto", 405}, {"auto", 401}, {"sse", 0}} {
+		mode := tc.mode
+		t.Run(fmt.Sprintf("%s/%d", mode, tc.status), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
 			legacy := mode != "streamable"
@@ -63,7 +67,9 @@ func TestMCPHTTPRootsDuringCall(t *testing.T) {
 					if mode == "sse" {
 						t.Error("explicit SSE attempted streamable handshake")
 					}
-					w.WriteHeader(405)
+					// A plain 401, unlike a failed OAuth grant, can still
+					// mean the server only supports legacy SSE.
+					w.WriteHeader(tc.status)
 					return
 				}
 				if legacy && r.URL.RawQuery != "session=abc" {

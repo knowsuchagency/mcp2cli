@@ -213,6 +213,9 @@ func startSession(o options, base string) error {
 				return nil
 			}
 		case code := <-exited:
+			if code == 3 {
+				return errLoginRequired
+			}
 			return fmt.Errorf("session daemon exited with code %d", code)
 		case <-deadline.C:
 			cmd.Process.Kill()
@@ -274,6 +277,6 @@ func runDaemon() error {
 		return err
 	}
 	publishedToken = meta.Token
-	s := sessionServer{client: client, token: meta.Token}
+	s := sessionServer{client: client, token: meta.Token, loginHint: o.loginHint()}
 	return s.serve(ctx, l)
 }

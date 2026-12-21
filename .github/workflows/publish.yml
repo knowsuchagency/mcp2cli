@@ -10,6 +10,20 @@ permissions:
   contents: read
 
 jobs:
+  go:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go test -mod=readonly ./...
+        env:
+          CGO_ENABLED: '0'
+
   wheels:
     runs-on: ubuntu-latest
     steps:
@@ -17,16 +31,18 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26.x'
-          cache-dependency-path: ports/go/go.sum
+          cache-dependency-path: go.sum
       - uses: astral-sh/setup-uv@v7
       - name: Require release tag to match the package version
         if: github.ref_type == 'tag'
         run: test "$GITHUB_REF_NAME" = "v$(uv version --short)"
       - run: uv lock --check
-      - run: go test -mod=readonly ./...
-        working-directory: ports/go
+      - name: Verify Go installation and version
         env:
           CGO_ENABLED: '0'
+        run: |
+          GOBIN="$RUNNER_TEMP/bin" go install -mod=readonly .
+          test "$("$RUNNER_TEMP/bin/mcp2cli" --version)" = "mcp2cli $(uv version --short)"
       - name: Cross-compile release wheels
         run: |
           for platform in manylinux_2_17_{x86_64,aarch64} musllinux_1_2_{x86_64,aarch64} macosx_12_0_{x86_64,arm64} win_{amd64,arm64}; do
@@ -112,7 +128,7 @@ jobs:
         run: python -m pytest -q tests
 
   publish:
-    needs: [wheels, test]
+    needs: [go, wheels, test]
     if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: pypi

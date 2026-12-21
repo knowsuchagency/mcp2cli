@@ -56,6 +56,21 @@ func validateOAuth(o options) error {
 	return nil
 }
 
+var errLoginRequired = errors.New("login required")
+
+// Preserve grant failures across net/http's URL wrapping. They are not
+// evidence that a server needs a different MCP transport.
+type oauthFailure struct{ cause error }
+
+func (e *oauthFailure) Unwrap() error { return e.cause }
+func (e *oauthFailure) Error() string {
+	var requestErr *url.Error
+	if errors.As(e.cause, &requestErr) {
+		return "OAuth request failed: " + requestErr.Err.Error()
+	}
+	return e.cause.Error()
+}
+
 type oauthRoundTripper struct {
 	o         options
 	source    *url.URL
@@ -94,7 +109,7 @@ func (a *oauthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
-		return nil, err
+		return nil, &oauthFailure{err}
 	}
 	out := req.Clone(req.Context())
 	if access != "" {
@@ -122,7 +137,7 @@ func (a *oauthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	_ = resp.Body.Close()
 	access, err = a.authorize(req.Context(), access, challenge, version)
 	if err != nil {
-		return nil, err
+		return nil, &oauthFailure{err}
 	}
 	retry := req.Clone(req.Context())
 	if out.GetBody != nil {
@@ -143,9 +158,29 @@ func (a *oauthRoundTripper) access(ctx context.Context, version string) (string,
 			return "", err
 		}
 	}
-	if a.expiry == 0 || oauthNow() < a.expiry {
+	if a.validAccess() {
 		return a.tokens.Access, nil
 	}
+	if a.tokens.Refresh == "" || a.client.ID == "" {
+		return "", nil
+	}
+	unlock, err := a.lockAndReload(ctx, false)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if a.validAccess() {
+		return a.tokens.Access, nil
+	}
+	return a.refresh(ctx, version)
+}
+
+func (a *oauthRoundTripper) validAccess() bool {
+	return a.tokens.Access != "" && (a.expiry == 0 || oauthNow() < a.expiry)
+}
+
+// Caller holds the grant lock through token rotation or rejection cleanup.
+func (a *oauthRoundTripper) refresh(ctx context.Context, version string) (string, error) {
 	if a.tokens.Refresh == "" || a.client.ID == "" {
 		return "", nil
 	}
@@ -159,10 +194,29 @@ func (a *oauthRoundTripper) access(ctx context.Context, version string) (string,
 func (a *oauthRoundTripper) authorize(ctx context.Context, old string, challenge map[string]string, version string) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.tokens.Access != "" && a.tokens.Access != old && (a.expiry == 0 || oauthNow() < a.expiry) {
-		return a.tokens.Access, nil // another request already acquired a token
+	stepUp := challenge["error"] == "insufficient_scope"
+	if a.o.noninteractive && !a.machine && (stepUp || a.tokens.Refresh == "") {
+		return "", errLoginRequired
 	}
-	if challenge["error"] != "insufficient_scope" || a.discovery.Metadata.Token == "" {
+	unlock, err := a.lockAndReload(ctx, !a.machine && !a.o.noninteractive)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if a.tokens.Access != old && a.validAccess() {
+		return a.tokens.Access, nil
+	}
+	// A resource can reject a token before its recorded expiry. Refresh it
+	// once before requiring user interaction, except on scope escalation.
+	if !stepUp && !a.machine && a.tokens.Refresh != "" {
+		if token, err := a.refresh(ctx, version); err != nil || token != "" {
+			return token, err
+		}
+	}
+	if a.o.noninteractive && !a.machine {
+		return "", errLoginRequired
+	}
+	if !stepUp || a.discovery.Metadata.Token == "" {
 		if err := a.discover(ctx, challenge["resource_metadata"]); err != nil {
 			return "", err
 		}

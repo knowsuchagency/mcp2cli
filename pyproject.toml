@@ -1,6 +1,6 @@
 [project]
 name = "mcp2cli"
-version = "4.0.0"
+version = "4.1.0"
 description = "Turn any MCP server, OpenAPI spec, or GraphQL endpoint into a CLI"
 readme = "README.md"
 license = "MIT"
@@ -27,13 +27,13 @@ backend-path = ["wheel_backend"]
 packages = ["wheel_backend/mcp2cli"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/wheel_backend", "/ports/go/*.go", "/ports/go/go.mod", "/ports/go/go.sum"]
+include = ["/wheel_backend", "/*.go", "/go.mod", "/go.sum"]
 
 [tool.uv]
 cache-keys = [
     { file = "pyproject.toml" },
     { file = "wheel_backend/**/*.py" },
-    { file = "ports/go/*.go" },
-    { file = "ports/go/go.mod" },
-    { file = "ports/go/go.sum" },
+    { file = "*.go" },
+    { file = "go.mod" },
+    { file = "go.sum" },
 ]

@@ -444,7 +444,7 @@ wheels = [
 
 [[package]]
 name = "mcp2cli"
-version = "4.0.0"
+version = "4.1.0"
 source = { editable = "." }
 
 [package.dev-dependencies]
