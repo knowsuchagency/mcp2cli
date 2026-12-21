@@ -26,33 +26,6 @@ Version 4 ships a native Go executable in platform-specific Python wheels. No Go
 
 Prebuilt targets: Linux (glibc 2.17+ or musl 1.2+), macOS 12+, and Windows, each on x86-64 and ARM64.
 
-## Gateway CLI comparison
-
-`ports/go` is the full CLI. `ports/rust` and `ports/effect` ([Effect](https://effect.website/) + [Alchemy Domain CLI](https://alchemy.run/domain/cli/)) are comparison implementations limited to MCP Streamable HTTP. The benchmark requests fresh discovery for each invocation.
-
-Build on Linux from the repository root with a C compiler, Go, Cargo and [Bun 1.5](https://bun.com/blog/bun-v1.5). `BUN=/path/to/bun` selects a specific compiler. `build/jit` is a standalone `bun build --compile` bundle; `build/aot` uses `bun compile` to generate machine code. Both use `--trim`.
-
-```sh
-ports/build.sh
-python3 ports/contract.py
-
-# Set MCP_URL and TOKEN in the environment rather than putting secrets in argv.
-build/go --mcp env:MCP_URL --auth-header X-API-Key:env:TOKEN --list --json --compact
-build/rust --mcp env:MCP_URL --auth-header X-API-Key:env:TOKEN --schema search
-build/aot --mcp env:MCP_URL --auth-header X-API-Key:env:TOKEN --json search --query example
-```
-
-Use only trusted endpoints and HTTPS outside loopback. The clients do not follow redirects. Tool descriptions and results are untrusted server output.
-
-To reproduce the live comparison on Linux, use a trusted Lasso `.omp/.mcp.json` with local `mailcal` and `automation` entries. No mailbox contents or workflows are requested. The harness reads tool names, the `dagu_read` schema and Dagu's reference index. It doesn't print gateway URLs, headers or payloads.
-
-```sh
-UV_PROJECT_ENVIRONMENT=build/reference uv sync --python 3.12 --frozen --group test --no-editable
-python3 ports/compare.py --config .omp/.mcp.json --rounds 5
-```
-
-Each workload gets one excluded warmup per client and a shuffled order each round. The harness checks results and reports medians for elapsed time, process CPU and peak RSS (`wait4`), excluding gateway resource use. Each invocation has a fresh home and cache; the OS file cache and upstream connections may be warm. Python uses its normal SDK and cache writes; on a fresh tool call it reconnects after discovery. This measures end-to-end CLI behavior, not language speed in isolation.
-
 ## AI Agent Skill
 
 mcp2cli ships with an installable [skill](https://skills.sh) that teaches AI coding agents (Claude Code, Cursor, Codex) how to use it. Once installed, your agent can discover and call any MCP server or OpenAPI endpoint — and even generate new skills from APIs.
