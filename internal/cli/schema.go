@@ -429,7 +429,8 @@ func arguments(params []parameter, args []string) (object, error) {
 		if len(p.Choices) > 0 {
 			allowed := false
 			for _, c := range p.Choices {
-				if reflect.DeepEqual(c, value) {
+				_, number := c.(json.Number)
+				if number && apiEqual(c, value) || reflect.DeepEqual(c, value) {
 					allowed = true
 					break
 				}
