@@ -400,7 +400,7 @@ func runMCP(o options, args []string) error {
 func Main() {
 	if err := run(os.Args[1:]); err != nil {
 		if err != toolError && !errors.Is(err, errGrantAbsent) {
-			fmt.Fprintln(os.Stderr, "Error:", err)
+			fmt.Fprintln(os.Stderr, "Error:", termSafe(err.Error()))
 		}
 		if errors.Is(err, errLoginRequired) || errors.Is(err, errGrantAbsent) {
 			os.Exit(3)

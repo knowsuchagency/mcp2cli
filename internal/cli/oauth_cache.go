@@ -73,6 +73,16 @@ func (s oauthStore) read(name string, dst any) bool {
 	return err == nil && json.Unmarshal(data, dst) == nil
 }
 
+// Opening an existing lock is not proof that an atomic replacement is
+// possible. Check the directory before spending a rotating refresh token.
+func (s oauthStore) checkWritable() error {
+	f, err := os.CreateTemp(string(s), ".mcp2cli-*")
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Close(), os.Remove(f.Name()))
+}
+
 func (s oauthStore) save(name string, value any) error {
 	path := filepath.Join(string(s), name)
 	if value == nil {

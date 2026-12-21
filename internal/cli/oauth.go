@@ -110,7 +110,7 @@ func (a *oauthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		}
 	}
 	version := req.Header.Get("MCP-Protocol-Version")
-	access, err := a.access(req.Context(), version)
+	sent, err := a.access(req.Context(), version)
 	if err != nil {
 		if req.Body != nil {
 			_ = req.Body.Close()
@@ -118,8 +118,8 @@ func (a *oauthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		return nil, &oauthFailure{err}
 	}
 	out := req.Clone(req.Context())
-	if access != "" {
-		out.Header.Set("Authorization", "Bearer "+access)
+	if sent.token != "" {
+		out.Header.Set("Authorization", "Bearer "+sent.token)
 	}
 	// NewRequest sets GetBody for byte/string readers. Only non-rewindable
 	// streams need buffering to replay an upload after a challenge.
@@ -141,7 +141,7 @@ func (a *oauthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		return resp, nil
 	}
 	_ = resp.Body.Close()
-	access, err = a.authorize(req.Context(), access, challenge, version)
+	access, err := a.authorize(req.Context(), sent, challenge, version)
 	if err != nil {
 		return nil, &oauthFailure{err}
 	}
@@ -156,29 +156,37 @@ func (a *oauthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	return a.http.Transport.RoundTrip(retry)
 }
 
-func (a *oauthRoundTripper) access(ctx context.Context, version string) (string, error) {
+// Track refreshes per request. An expired token can be refreshed before
+// the first HTTP request or after a challenge, but only once in total.
+type oauthAccess struct {
+	token     string
+	refreshed bool
+}
+
+func (a *oauthRoundTripper) access(ctx context.Context, version string) (oauthAccess, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.store == "" {
 		if err := a.initialize(); err != nil {
-			return "", err
+			return oauthAccess{}, err
 		}
 	}
 	if a.validAccess() {
-		return a.tokens.Access, nil
+		return oauthAccess{token: a.tokens.Access}, nil
 	}
 	if a.tokens.Refresh == "" || a.client.ID == "" {
-		return "", nil
+		return oauthAccess{}, nil
 	}
 	unlock, err := a.lockAndReload(ctx, false)
 	if err != nil {
-		return "", err
+		return oauthAccess{}, err
 	}
 	defer unlock()
 	if a.validAccess() {
-		return a.tokens.Access, nil
+		return oauthAccess{token: a.tokens.Access}, nil
 	}
-	return a.refresh(ctx, version)
+	token, err := a.refresh(ctx, version)
+	return oauthAccess{token: token, refreshed: token != ""}, err
 }
 
 func (a *oauthRoundTripper) validAccess() bool {
@@ -190,6 +198,9 @@ func (a *oauthRoundTripper) refresh(ctx context.Context, version string) (string
 	if a.tokens.Refresh == "" || a.client.ID == "" {
 		return "", nil
 	}
+	if err := a.store.checkWritable(); err != nil {
+		return "", fmt.Errorf("cannot persist refreshed OAuth credentials: %w", err)
+	}
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {a.tokens.Refresh}, "client_id": {a.client.ID}}
 	if err := a.exchange(ctx, form, version); err != nil {
 		return "", err
@@ -197,7 +208,7 @@ func (a *oauthRoundTripper) refresh(ctx context.Context, version string) (string
 	return a.tokens.Access, nil
 }
 
-func (a *oauthRoundTripper) authorize(ctx context.Context, old string, challenge map[string]string, version string) (string, error) {
+func (a *oauthRoundTripper) authorize(ctx context.Context, sent oauthAccess, challenge map[string]string, version string) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	stepUp := challenge["error"] == "insufficient_scope"
@@ -209,12 +220,12 @@ func (a *oauthRoundTripper) authorize(ctx context.Context, old string, challenge
 		return "", err
 	}
 	defer unlock()
-	if a.tokens.Access != old && a.validAccess() {
+	if a.tokens.Access != sent.token && a.validAccess() {
 		return a.tokens.Access, nil
 	}
 	// A resource can reject a token before its recorded expiry. Refresh it
 	// once before requiring user interaction, except on scope escalation.
-	if !stepUp && !a.machine && a.tokens.Refresh != "" {
+	if !stepUp && !sent.refreshed && !a.machine && a.tokens.Refresh != "" {
 		if token, err := a.refresh(ctx, version); err != nil || token != "" {
 			return token, err
 		}
@@ -285,8 +296,12 @@ func (a *oauthRoundTripper) register(ctx context.Context, redirect, scope string
 		return errors.New("invalid OAuth registration response")
 	}
 	c.Redirects = []string{redirect}
-	if err := a.store.save("client.json", c); err != nil {
-		return err
+	// Save an initial registration so an interrupted first login can reuse it.
+	// A replacement must wait for persist to save it with its own tokens.
+	if a.client.ID == "" {
+		if err := a.store.save("client.json", c); err != nil {
+			return err
+		}
 	}
 	a.client = c
 	return nil
