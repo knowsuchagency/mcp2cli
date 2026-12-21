@@ -192,6 +192,9 @@ func (a *oauthRoundTripper) refresh(ctx context.Context, version string) (string
 	if a.tokens.Refresh == "" || a.client.ID == "" {
 		return "", nil
 	}
+	if err := a.store.checkWritable(); err != nil {
+		return "", fmt.Errorf("cannot persist refreshed OAuth credentials: %w", err)
+	}
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {a.tokens.Refresh}, "client_id": {a.client.ID}}
 	if err := a.exchange(ctx, form, version); err != nil {
 		return "", err

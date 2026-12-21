@@ -137,6 +137,46 @@ func TestOAuthReloadClearsRemovedGrant(t *testing.T) {
 	}
 }
 
+func TestOAuthReadOnlyRotation(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires Unix directory permissions enforced for the current user")
+	}
+	t.Setenv("MCP2CLI_CACHE_DIR", t.TempDir())
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		fmt.Fprint(w, `{"access_token":"fresh","refresh_token":"rotated"}`)
+	}))
+	defer srv.Close()
+	o := options{endpoint: srv.URL + "/mcp", oauthID: "app"}
+	a := oauthTransport(o, nil).(*oauthRoundTripper)
+	if err := a.initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.persist(oauthTokens{Access: "expired", Type: "Bearer", Refresh: "original", Lifetime: "0"}); err != nil {
+		t.Fatal(err)
+	}
+	// A previous process left a writable lock file in a now read-only directory.
+	dir := string(a.store)
+	if err := os.WriteFile(filepath.Join(dir, "grant.lock"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0700)
+	if _, err := a.access(t.Context(), ""); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("expected a permission error, got %v", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatal("spent a refresh token without being able to save its replacement")
+	}
+	a.reload(false)
+	if a.tokens.Refresh != "original" {
+		t.Fatal("changed the stored credentials")
+	}
+}
+
 func TestOAuthLockFailureIsNotContention(t *testing.T) {
 	t.Setenv("MCP2CLI_CACHE_DIR", t.TempDir())
 	a := oauthTransport(options{endpoint: "https://example.test/api"}, nil).(*oauthRoundTripper)

@@ -333,6 +333,8 @@ Configs stored in `~/.config/mcp2cli/baked.json` (override with `MCP2CLI_CONFIG_
 
 Specs and MCP tool lists are cached in `~/.cache/mcp2cli/` (1h TTL). Local files are never cached.
 
+If OAuth reports `cannot persist refreshed OAuth credentials`, check write access to the login directory before retrying. The client stopped before sending the refresh token. Keep the saved login in place.
+
 ```bash
 mcp2cli --spec https://api.example.com/spec.json --refresh --list    # Force refresh
 mcp2cli --spec https://api.example.com/spec.json --cache-ttl 86400 --list  # 24h TTL
