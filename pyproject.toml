@@ -27,13 +27,14 @@ backend-path = ["wheel_backend"]
 packages = ["wheel_backend/mcp2cli"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/wheel_backend", "/*.go", "/go.mod", "/go.sum"]
+include = ["/wheel_backend", "/main.go", "/internal/cli/*.go", "/go.mod", "/go.sum"]
 
 [tool.uv]
 cache-keys = [
     { file = "pyproject.toml" },
     { file = "wheel_backend/**/*.py" },
-    { file = "*.go" },
+    { file = "main.go" },
+    { file = "internal/cli/*.go" },
     { file = "go.mod" },
     { file = "go.sum" },
 ]
