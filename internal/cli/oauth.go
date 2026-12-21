@@ -279,8 +279,12 @@ func (a *oauthRoundTripper) register(ctx context.Context, redirect, scope string
 		return errors.New("invalid OAuth registration response")
 	}
 	c.Redirects = []string{redirect}
-	if err := a.store.save("client.json", c); err != nil {
-		return err
+	// Save an initial registration so an interrupted first login can reuse it.
+	// A replacement must wait for persist to save it with its own tokens.
+	if a.client.ID == "" {
+		if err := a.store.save("client.json", c); err != nil {
+			return err
+		}
 	}
 	a.client = c
 	return nil

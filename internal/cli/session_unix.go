@@ -7,8 +7,10 @@ import (
 	"syscall"
 )
 
+const addressInUse = syscall.EADDRINUSE
+
 var sessionProcessAttrs = &syscall.SysProcAttr{Setsid: true}
-var sessionSocketControl func(string, string, syscall.RawConn) error
+var exclusiveSocketControl func(string, string, syscall.RawConn) error
 
 func secureSessionDir(path string, info os.FileInfo) error {
 	if info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {

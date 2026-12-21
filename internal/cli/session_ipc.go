@@ -45,7 +45,7 @@ func listenSession(path string) (net.Listener, sessionEndpoint, error) {
 		l, err := net.Listen("unix", path)
 		return l, sessionEndpoint{Kind: "unix", Path: path}, err
 	}
-	lc := net.ListenConfig{Control: sessionSocketControl}
+	lc := net.ListenConfig{Control: exclusiveSocketControl}
 	l, err := lc.Listen(context.Background(), "tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, sessionEndpoint{}, err

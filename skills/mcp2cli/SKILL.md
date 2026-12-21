@@ -74,6 +74,7 @@ Options:
   --oauth-client-id ID    OAuth client ID (supports env:/file: prefixes)
   --oauth-client-secret S OAuth client secret (supports env:/file: prefixes)
   --oauth-scope SCOPE     OAuth scope(s) to request
+  --oauth-redirect-uri URI  Use a fixed loopback callback URI for login
   --oauth-manual-callback Print the auth URL and read the redirect URL from stdin
                           (headless hosts: VPS over SSH, containers)
   --cache-key KEY         Custom cache key
@@ -130,6 +131,8 @@ mcp2cli --mcp https://mcp.example.com/sse \
 ```
 
 ### OAuth authentication (MCP HTTP, OpenAPI and GraphQL)
+
+If a cached callback port is busy, login tries another port automatically. For an explicit `--oauth-redirect-uri`, keep the registered URI and ask the user to free the port. If the environment blocks listeners, the user can pass `--oauth-manual-callback` with the registered loopback URI to complete login manually.
 
 ```bash
 # Authorization code + PKCE (opens browser)

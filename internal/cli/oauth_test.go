@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -458,21 +459,108 @@ func TestOAuthPrivateFilesAndBusyPort(t *testing.T) {
 			}
 		}
 	}
+	lc := net.ListenConfig{Control: exclusiveSocketControl}
 	a.o.oauthRedirect = a.client.Redirects[0]
-	if _, _, err := a.callbackListener(); err == nil {
+	if _, _, err := a.callbackListener(t.Context(), lc); err == nil {
 		t.Fatal("busy caller port accepted")
 	}
-	if _, err := os.Stat(client); err != nil {
-		t.Fatal("caller registration dropped")
-	}
 	a.o.oauthRedirect = ""
-	if _, _, err := a.callbackListener(); err == nil {
-		t.Fatal("busy cached port accepted")
+	denied := net.ListenConfig{Control: func(string, string, syscall.RawConn) error { return os.ErrPermission }}
+	if _, _, err := a.callbackListener(t.Context(), denied); !errors.Is(err, os.ErrPermission) || strings.Contains(err.Error(), "in use") {
+		t.Fatalf("expected the original bind error, got %v", err)
 	}
-	if _, err := os.Stat(client); !os.IsNotExist(err) {
-		t.Fatal("stale registration retained")
+	redirect, replacement, err := a.callbackListener(t.Context(), lc)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "tokens.json")); err != nil {
-		t.Fatal("busy port removed tokens")
+	defer replacement.Close()
+	if redirect == a.client.Redirects[0] || redirect != "http://"+replacement.Addr().String()+"/callback" {
+		t.Fatal("failed to reserve a new callback port")
+	}
+	a.reload(false)
+	if a.client.ID != "cached" || a.tokens.Access != "saved" {
+		t.Fatal("binding a callback changed the saved grant")
+	}
+}
+
+func TestOAuthBusyPortRegistration(t *testing.T) {
+	t.Setenv("MCP2CLI_CACHE_DIR", t.TempDir())
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	old := "http://" + busy.Addr().String() + "/custom"
+	var registered atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/register":
+			var c oauthClientInfo
+			if err := json.NewDecoder(r.Body).Decode(&c); err != nil || len(c.Redirects) != 1 {
+				t.Error("missing registration redirect")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			registered.Store(c.Redirects[0])
+			fmt.Fprint(w, `{"client_id":"replacement"}`)
+		case "/token":
+			if r.FormValue("client_id") != "replacement" || r.FormValue("redirect_uri") != registered.Load() {
+				t.Error("token exchange used a different registration")
+			}
+			fmt.Fprint(w, `{"access_token":"new"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	a := oauthTransport(options{endpoint: srv.URL + "/mcp"}, nil).(*oauthRoundTripper)
+	if err := a.initialize(); err != nil {
+		t.Fatal(err)
+	}
+	a.client = oauthClientInfo{ID: "previous", Redirects: []string{old}}
+	if err := a.persist(oauthTokens{Access: "saved", Type: "Bearer"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, interrupt := range []bool{true, false} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		a.browser = func(raw string) {
+			u, err := url.Parse(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := u.Query()
+			redirect := q.Get("redirect_uri")
+			if q.Get("client_id") != "replacement" || redirect == old || redirect != registered.Load() || !strings.HasSuffix(redirect, "/custom") {
+				t.Fatalf("mismatched replacement callback: %s", raw)
+			}
+			if interrupt {
+				cancel()
+				return
+			}
+			resp, err := (&http.Client{Timeout: 2 * time.Second}).Get(redirect + "?code=ok&state=" + url.QueryEscape(q.Get("state")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+		}
+		form, err := a.authorizationCode(ctx, "", "")
+		if interrupt {
+			a.reload(false)
+			if !errors.Is(err, context.Canceled) || a.client.ID != "previous" || a.tokens.Access != "saved" {
+				t.Fatalf("interrupted login replaced the saved grant: %v", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.exchange(ctx, form, ""); err != nil {
+			t.Fatal(err)
+		}
+		a.reload(false)
+		if a.client.ID != "replacement" || a.tokens.Access != "new" {
+			t.Fatal("successful login did not replace the saved grant")
+		}
 	}
 }

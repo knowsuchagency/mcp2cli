@@ -41,41 +41,41 @@ func oauthRedirectURL(raw string) (*url.URL, error) {
 
 // Reserve the random port before registration. Cached and caller-chosen
 // ports are never touched while merely loading or refreshing credentials.
-func (a *oauthRoundTripper) callbackListener() (string, net.Listener, error) {
+func (a *oauthRoundTripper) callbackListener(ctx context.Context, lc net.ListenConfig) (string, net.Listener, error) {
 	raw := a.o.oauthRedirect
 	if raw == "" && len(a.client.Redirects) > 0 {
 		raw = a.client.Redirects[0]
 	}
-	host, port := "127.0.0.1", "0"
+	u := &url.URL{Scheme: "http", Host: "127.0.0.1:0", Path: "/callback"}
 	if raw != "" {
-		u, err := oauthRedirectURL(raw)
+		var err error
+		u, err = oauthRedirectURL(raw)
 		if err != nil {
 			return "", nil, err
 		}
 		if a.o.oauthManual {
 			return raw, nil, nil
 		}
-		host, port = u.Hostname(), u.Port()
-		if strings.EqualFold(host, "localhost") {
-			host = "127.0.0.1"
-		}
 	}
-	ln, err := net.Listen("tcp", net.JoinHostPort(host, port))
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		host = "127.0.0.1"
+	}
+	ln, err := lc.Listen(ctx, "tcp", net.JoinHostPort(host, u.Port()))
+	if raw != "" && errors.Is(err, addressInUse) {
+		if a.o.oauthRedirect != "" {
+			return "", nil, fmt.Errorf("OAuth callback port %s on %s is in use (%w). Free it or pass another --oauth-redirect-uri", u.Port(), host, err)
+		}
+		// Only a busy cached port can be replaced. Keep the host and path.
+		ln, err = lc.Listen(ctx, "tcp", net.JoinHostPort(host, "0"))
+		raw = ""
+	}
 	if err != nil {
-		if raw == "" {
-			return "", nil, err
-		}
-		hint := "Free it or pass another --oauth-redirect-uri, then retry."
-		if a.o.oauthRedirect == "" {
-			if dropErr := a.store.save("client.json", nil); dropErr != nil {
-				return "", nil, dropErr
-			}
-			hint = "Retry; the next run registers a new callback port."
-		}
-		return "", nil, fmt.Errorf("OAuth callback port %s on %s is in use (%w), possibly by another mcp2cli login. %s", port, host, err, hint)
+		return "", nil, err
 	}
 	if raw == "" {
-		raw = "http://" + ln.Addr().String() + "/callback"
+		u.Host = net.JoinHostPort(u.Hostname(), strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
+		raw = u.String()
 	}
 	if a.o.oauthManual {
 		return raw, nil, ln.Close()
@@ -245,14 +245,14 @@ func (a *oauthRoundTripper) authorizationCode(ctx context.Context, scope, versio
 	if err != nil {
 		return nil, err
 	}
-	redirect, ln, err := a.callbackListener()
+	redirect, ln, err := a.callbackListener(ctx, net.ListenConfig{Control: exclusiveSocketControl})
 	if err != nil {
 		return nil, err
 	}
 	if ln != nil {
 		defer ln.Close()
 	}
-	if a.client.ID == "" {
+	if a.o.oauthID == "" && (a.client.ID == "" || !slices.Contains(a.client.Redirects, redirect)) {
 		if err := a.register(ctx, redirect, scope); err != nil {
 			return nil, err
 		}
