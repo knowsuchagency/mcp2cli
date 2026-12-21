@@ -100,6 +100,10 @@ mcp2cli --mcp https://mcp.example.com/sse --oauth --list
 mcp2cli --spec https://api.example.com/openapi.json --oauth --list
 mcp2cli --graphql https://api.example.com/graphql --oauth --list
 
+# Real-world Streamable HTTP + OAuth 2.1 DCR (Kling AI Global & China Mainland)
+mcp2cli --mcp https://kling.ai/mcp/plugin --transport streamable --oauth --list
+mcp2cli --mcp https://klingai.com/mcp/plugin --transport streamable --oauth --list
+
 # Client credentials flow (machine-to-machine, no browser)
 mcp2cli --spec https://api.example.com/openapi.json \
   --oauth-client-id "my-client-id" \
