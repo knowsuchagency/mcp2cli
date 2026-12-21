@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"os"
 	"syscall"
 )
@@ -28,11 +27,6 @@ func secureSessionDir(path string, info os.FileInfo) error {
 		return os.Chmod(path, 0700)
 	}
 	return nil
-}
-
-func sessionLogBusy(err error) bool {
-	const sharingViolation = syscall.Errno(32)
-	return errors.Is(err, sharingViolation)
 }
 
 func lockSession(path string) (func(), error) {

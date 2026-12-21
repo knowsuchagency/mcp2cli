@@ -3,31 +3,21 @@
 import json
 import subprocess
 
-import pytest
 from conftest import CLI
-
-from mcp2cli import _openapi_server_url
 
 
 class TestServerVariables:
-    def test_defaults_are_substituted(self):
-        server = {
-            "url": "https://{region}.example.com/{basePath}",
-            "variables": {
-                "region": {"default": "eu", "enum": ["eu", "us"]},
-                "basePath": {"default": "v2"},
-            },
-        }
-        assert _openapi_server_url(server) == "https://eu.example.com/v2"
-
-    def test_url_without_variables_is_unchanged(self):
-        assert _openapi_server_url({"url": "/api/v1"}) == "/api/v1"
-
-    def test_missing_default_is_a_clean_error(self, capsys):
-        with pytest.raises(SystemExit) as exc:
-            _openapi_server_url({"url": "https://{tenant}.example.com"})
-        assert exc.value.code == 1
-        assert "--base-url" in capsys.readouterr().err
+    def test_missing_default_is_a_clean_error(self, tmp_path, petstore_spec):
+        spec = {**petstore_spec, "servers": [{"url": "https://{tenant}.example.com"}]}
+        source = tmp_path / "spec.json"
+        source.write_text(json.dumps(spec))
+        result = subprocess.run(
+            [*CLI, "--spec", str(source), "list-pets"],
+            capture_output=True, text=True, timeout=15,
+        )
+        assert result.returncode == 1
+        assert "{tenant}" in result.stderr
+        assert "--base-url" in result.stderr
 
     def test_request_goes_to_the_substituted_url(
         self, tmp_path, petstore_server, petstore_spec

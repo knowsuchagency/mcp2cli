@@ -9,9 +9,6 @@ from types import SimpleNamespace
 import pytest
 from conftest import CLI
 
-import mcp2cli
-from mcp2cli import extract_openapi_commands, resolve_refs
-
 
 @pytest.fixture
 def echo():
@@ -163,11 +160,6 @@ def _spec(host="api.example.com"):
     }
 
 
-def _commands(spec=None):
-    converted = mcp2cli._swagger2_to_openapi3(resolve_refs(spec or _spec()))
-    return {c.name: c for c in extract_openapi_commands(converted)}
-
-
 def _cli(tmp_path, spec, *argv, stdin=None):
     """Run the CLI on *spec*: a document, written to a local file, or a URL."""
     if not isinstance(spec, str):
@@ -186,91 +178,56 @@ def _run(tmp_path, spec, *argv, stdin=None):
     return json.loads(result.stdout)
 
 
-class TestSwagger2Servers:
-    def test_host_base_path_and_scheme_become_the_server(self):
-        assert mcp2cli._swagger2_to_openapi3(_spec())["servers"] == [
-            {"url": "http://api.example.com/v2"}
-        ]
-
-    def test_https_is_preferred_when_listed(self):
-        spec = {**_spec(), "schemes": ["http", "https"]}
-        assert mcp2cli._swagger2_to_openapi3(spec)["servers"] == [
-            {"url": "https://api.example.com/v2"}
-        ]
-
-    def test_missing_schemes_use_the_scheme_the_spec_was_loaded_with(self):
-        spec = _spec()
-        del spec["schemes"]
-        converted = mcp2cli._swagger2_to_openapi3(spec, default_scheme="http")
-        assert converted["servers"] == [{"url": "http://api.example.com/v2"}]
-
-    def test_missing_host_leaves_a_relative_server(self):
-        # Resolved against the origin the spec was fetched from, like a
-        # relative OpenAPI 3 server URL.
-        spec = _spec()
-        del spec["host"]
-        assert mcp2cli._swagger2_to_openapi3(spec)["servers"] == [{"url": "/v2"}]
-
-    def test_openapi_3_documents_pass_through(self):
-        spec = {"openapi": "3.0.3", "paths": {}}
-        assert mcp2cli._swagger2_to_openapi3(spec) is spec
-
-    def test_converting_twice_changes_nothing(self):
-        once = mcp2cli._swagger2_to_openapi3(resolve_refs(_spec()))
-        assert mcp2cli._swagger2_to_openapi3(once) is once
-
-    def test_entry_cached_before_conversion_existed_is_converted(self):
-        # Earlier versions cached the resolved Swagger document as it was.
-        mcp2cli.save_cache("swagger-entry", resolve_refs(_spec()))
-        spec = mcp2cli.load_openapi_spec(
-            "http://api.example.com/swagger.json", [], "swagger-entry", 3600, False
-        )
-        assert spec["servers"] == [{"url": "http://api.example.com/v2"}]
-        assert "add-pet" in {c.name for c in extract_openapi_commands(spec)}
+def test_cached_swagger_spec_keeps_its_server_and_references(tmp_path, echo):
+    url = f"http://{echo.host}/swagger.json"
+    echo.served["/swagger.json"] = _spec(echo.host)
+    commands = _run(tmp_path, url, "--list", "--json")
+    assert "add-pet" in {c["name"] for c in commands}
+    echo.served["/swagger.json"] = {"openapi": "3.0.0", "paths": {}}
+    got = _run(tmp_path, url, "add-pet", "--name", "rex", "--id", "3")
+    assert got["path"] == "/v2/pet"
+    assert json.loads(got["body"]) == {"name": "rex", "id": 3}
+    assert _run(tmp_path, url, "--refresh", "--list", "--json") == []
+    assert _run(tmp_path, url, "--list", "--json") == []
 
 
-class TestSwagger2Commands:
-    def test_parameters_keep_their_inline_types(self):
-        cmds = _commands()
-        params = {p.name: p for p in cmds["find-pets-by-status"].params}
-        assert params["limit"].python_type is int
-        assert params["sort"].choices == ["asc", "desc"]
-        assert params["status"].schema["type"] == "array"
-        # Declared on the path item, through #/parameters.
-        (pet_id,) = cmds["get-pet-by-id"].params
-        assert (pet_id.location, pet_id.python_type, pet_id.required) == ("path", int, True)
+def test_swagger_parameter_metadata(tmp_path):
+    commands = _run(tmp_path, _spec(), "--list", "--json")
+    params = {
+        cmd["name"]: {p["name"]: p for p in cmd["parameters"]}
+        for cmd in commands
+    }
+    search = params["find-pets-by-status"]
+    assert search["limit"]["type"] == "int"
+    assert search["sort"]["choices"] == ["asc", "desc"]
+    assert "JSON array" in search["status"]["description"]
+    pet_id = params["get-pet-by-id"]["pet-id"]
+    assert pet_id["location"] == "path" and pet_id["required"]
+    assert pet_id["type"] == "int"
 
-    def test_body_parameter_becomes_body_flags(self):
-        cmd = _commands()["add-pet"]
-        assert cmd.has_body and cmd.content_type is None
-        params = {p.name: p for p in cmd.params}
-        assert set(params) == {"id", "name", "status"}
-        assert params["id"].python_type is int
-        assert params["name"].required
-        assert params["status"].choices == ["available", "sold"]
+    body = params["add-pet"]
+    assert set(body) == {"id", "name", "status"}
+    assert body["id"]["type"] == "int"
+    assert body["name"]["required"]
+    assert body["status"]["choices"] == ["available", "sold"]
 
-    def test_form_data_parameters_become_a_form_body(self):
-        cmd = _commands()["update-pet-with-form"]
-        assert cmd.content_type == "application/x-www-form-urlencoded"
-        params = {p.name: p for p in cmd.params}
-        assert params["name"].location == "body"
-        assert params["name"].description == "Updated name of the pet"
-        assert params["status"].required and not params["name"].required
-        assert params["pet-id"].location == "path"
+    form = params["update-pet-with-form"]
+    assert form["name"]["location"] == "body"
+    assert form["name"]["description"] == "Updated name of the pet"
+    assert form["status"]["required"] and not form["name"]["required"]
+    assert form["pet-id"]["location"] == "path"
+    upload = params["upload-file"]
+    assert upload["file"]["location"] == "file"
+    assert upload["additional-metadata"]["location"] == "body"
 
-    def test_file_parameter_becomes_a_multipart_upload(self):
-        cmd = _commands()["upload-file"]
-        assert cmd.content_type == "multipart/form-data"
-        params = {p.name: p for p in cmd.params}
-        assert params["file"].location == "file"
-        assert params["additional-metadata"].location == "body"
 
-    def test_global_consumes_applies_to_form_data(self):
-        spec = _spec()
-        operation = spec["paths"]["/pet/{petId}"]["post"]
-        del operation["consumes"]
-        spec["consumes"] = ["multipart/form-data"]
-        assert _commands(spec)["update-pet-with-form"].content_type == "multipart/form-data"
+def test_global_consumes_applies_to_form_data(tmp_path, echo):
+    spec = _spec(echo.host)
+    del spec["paths"]["/pet/{petId}"]["post"]["consumes"]
+    spec["consumes"] = ["multipart/form-data"]
+    got = _run(tmp_path, spec, "update-pet-with-form", "--pet-id", "7", "--status", "sold")
+    assert got["content_type"].startswith("multipart/form-data; boundary=")
+    assert 'name="status"\r\n\r\nsold\r\n' in got["body"]
 
 
 class TestSwagger2Requests:

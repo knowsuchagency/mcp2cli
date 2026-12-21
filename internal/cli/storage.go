@@ -4,13 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/user"
 	"path"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -35,6 +34,15 @@ func dataDir(key, fallback string) string {
 func cacheDir() string  { return dataDir("MCP2CLI_CACHE_DIR", ".cache") }
 func configDir() string { return dataDir("MCP2CLI_CONFIG_DIR", ".config") }
 
+func readPrivate(name string) ([]byte, error) {
+	f, err := openPrivate(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
+
 func writePrivate(name string, data []byte) error {
 	dir := filepath.Dir(name)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -53,13 +61,7 @@ func writePrivate(name string, data []byte) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	for attempt := 0; ; attempt++ {
-		err = os.Rename(f.Name(), name)
-		if runtime.GOOS != "windows" || !errors.Is(err, os.ErrPermission) || attempt == 5 {
-			return err
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	return replacePrivate(f.Name(), name)
 }
 
 func digest(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:8]) }
@@ -87,7 +89,7 @@ func (o options) loadCache(suffix string, out any) bool {
 		return false
 	}
 	name := o.cachePath(suffix)
-	f, err := os.Open(name)
+	f, err := openPrivate(name)
 	if err != nil {
 		return false
 	}
@@ -117,7 +119,7 @@ type history map[string]map[string]usageEntry
 
 func readUsage() history {
 	var h history
-	b, err := os.ReadFile(filepath.Join(cacheDir(), "usage.json"))
+	b, err := readPrivate(filepath.Join(cacheDir(), "usage.json"))
 	if err != nil || json.Unmarshal(b, &h) != nil || h == nil {
 		return history{}
 	}

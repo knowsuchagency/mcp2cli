@@ -64,17 +64,13 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         python: ['3.10', '3.13']
-        # Exercise the reference SDK floor and latest versions of both majors.
-        mcp: ['mcp==1.26.0', 'mcp<2', 'mcp>=2,<3']
         include:
-          - {os: windows-latest, python: '3.13', mcp: 'mcp<2'}
-          - {os: windows-latest, python: '3.13', mcp: 'mcp>=2,<3'}
-          - {os: macos-latest, python: '3.13', mcp: 'mcp>=2,<3'}
-          - {os: macos-15-intel, python: '3.13', mcp: 'mcp<2'}
-          - {os: ubuntu-24.04-arm, python: '3.13', mcp: 'mcp>=2,<3'}
-          # The CLI has no Python dependencies. Check the Windows ARM wheel
-          # independently of native extension availability for the test SDK.
-          - {os: windows-11-arm, python: '3.13'}
+          - {os: windows-latest, python: '3.13'}
+          - {os: macos-latest, python: '3.13'}
+          - {os: macos-15-intel, python: '3.13'}
+          - {os: ubuntu-24.04-arm, python: '3.13'}
+          # The Windows ARM wheel needs no native Python extensions.
+          - {os: windows-11-arm, python: '3.13', smoke_only: true}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v7
@@ -102,7 +98,7 @@ jobs:
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
               print(f'MCP2CLI_BINARY={binary}', file=env)
       - name: Check musllinux installation on Alpine
-        if: runner.os == 'Linux' && matrix.python == '3.13' && matrix.mcp == 'mcp>=2,<3'
+        if: runner.os == 'Linux' && matrix.python == '3.13'
         run: |
           docker run --rm -v "$PWD/dist:/wheels:ro" python:3.13-alpine sh -ec '
             python -m pip install --no-index --find-links /wheels mcp2cli
@@ -110,21 +106,15 @@ jobs:
             python -m mcp2cli --version
           '
       - uses: astral-sh/setup-uv@v7
-        if: matrix.mcp
-      - name: Install reference dependencies and the selected SDK
-        if: matrix.mcp
-        shell: python
-        run: |
-          import subprocess, sys
-          subprocess.run(['uv', 'pip', 'install', '--python', sys.executable,
-                          '--group', 'test', '${{ matrix.mcp }}'], check=True)
+        if: ${{ !matrix.smoke_only }}
+      - name: Install CLI test dependencies
+        if: ${{ !matrix.smoke_only }}
+        run: uv pip install --system --group test
       - name: Install TOON without a runtime npx download
-        if: matrix.mcp
+        if: ${{ !matrix.smoke_only }}
         run: npm install -g @toon-format/cli
-      - name: Run native CLI parity and Python reference unit tests
-        if: matrix.mcp
-        env:
-          PYTHONPATH: src
+      - name: Test the installed native CLI
+        if: ${{ !matrix.smoke_only }}
         run: python -m pytest -q tests
 
   publish:

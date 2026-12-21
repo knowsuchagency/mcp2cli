@@ -1,7 +1,6 @@
 """Minimal MCP server for testing — Streamable HTTP over stdlib http.server.
 
-Speaks the JSON-RPC wire protocol directly (see `_mcp_fixture`), so it works
-against any `mcp` SDK major and needs no starlette/uvicorn.
+Uses the shared JSON-RPC handler in `_mcp_fixture`.
 
 This is deliberately **POST-only**: `GET` on the endpoint returns 405, which is
 what a server that does not offer a server-to-client stream is supposed to do,
@@ -13,7 +12,6 @@ Prints `PORT=<n>` on stdout once bound, so the test fixture can find it.
 
 import json
 import socket
-import sys
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 

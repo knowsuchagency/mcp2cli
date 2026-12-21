@@ -9,8 +9,6 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from conftest import CLI
 
-from mcp2cli import CommandDef, ParamDef, _serialize_openapi_query_params
-
 
 @pytest.fixture
 def query_endpoint():
@@ -43,6 +41,20 @@ def query_endpoint():
 @pytest.mark.parametrize(
     "serialization,value,expected,raw_query",
     [
+        ({}, "[]", None, ""),
+        ({}, "[null]", None, ""),
+        (
+            {"style": "form", "explode": True},
+            '["a",null,{"k":1},true]',
+            ["a", '{"k":1}', "true"],
+            "tags=a&tags=%7B%22k%22%3A1%7D&tags=true",
+        ),
+        (
+            {"style": "form", "explode": False},
+            '["a",null,{"k":1},false]',
+            ['a,{"k":1},false'],
+            "tags=a,%7B%22k%22%3A1%7D,false",
+        ),
         ({}, '["blue","black"]', ["blue", "black"], "tags=blue&tags=black"),
         (
             {"style": "form", "explode": True},
@@ -248,49 +260,6 @@ def test_query_object_wire_values(tmp_path, query_endpoint, serialization, value
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["raw_query"] == raw_query
-
-
-def test_query_array_exploded_items_match_query_atom_rules():
-    cmd = CommandDef(
-        name="items",
-        description="",
-        method="get",
-        path="/items",
-        params=[
-            ParamDef(
-                name="tags",
-                original_name="tags",
-                python_type=str,
-                required=False,
-                description="",
-                location="query",
-                schema={"type": "array", "items": {}},
-                style="form",
-                explode=True,
-            ),
-            ParamDef(
-                name="flat",
-                original_name="flat",
-                python_type=str,
-                required=False,
-                description="",
-                location="query",
-                schema={"type": "array", "items": {}},
-                style="form",
-                explode=False,
-            ),
-        ],
-    )
-    assert (
-        _serialize_openapi_query_params(cmd, {"tags": ["a", None, {"k": 1}, True]})
-        == "tags=a&tags=%7B%22k%22%3A1%7D&tags=true"
-    )
-    assert (
-        _serialize_openapi_query_params(cmd, {"flat": ["a", None, {"k": 1}, False]})
-        == "flat=a,%7B%22k%22%3A1%7D,false"
-    )
-    assert _serialize_openapi_query_params(cmd, {"tags": []}) == ""
-    assert _serialize_openapi_query_params(cmd, {"tags": [None]}) == ""
 
 
 def test_empty_serialized_query_params_do_not_leave_trailing_ampersand(tmp_path, query_endpoint):

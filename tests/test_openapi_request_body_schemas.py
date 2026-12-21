@@ -9,8 +9,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from conftest import CLI
 
-from mcp2cli import extract_openapi_commands
-
 
 @pytest.fixture
 def body_endpoint():
@@ -97,17 +95,19 @@ def _run(tmp_path, spec, *argv, stdin=None):
     )
 
 
-def test_all_of_branches_become_flags():
-    from mcp2cli import resolve_refs
+def _params(tmp_path, spec):
+    result = _run(tmp_path, spec, "--list")
+    assert result.returncode == 0, result.stderr
+    [cmd] = json.loads(result.stdout)
+    return {p["name"]: p for p in cmd["parameters"]}
 
-    spec = resolve_refs(_spec("http://unused", ALL_OF_BODY))
-    [cmd] = extract_openapi_commands(spec)
-    params = {p.name: p for p in cmd.params}
+
+def test_all_of_branches_become_flags(tmp_path):
+    params = _params(tmp_path, _spec("http://unused", ALL_OF_BODY))
     assert set(params) == {"tag", "name", "age"}
-    assert params["tag"].required and params["name"].required
-    assert not params["age"].required
-    assert params["age"].python_type is int
-    assert cmd.has_body
+    assert params["tag"]["required"] and params["name"]["required"]
+    assert not params["age"]["required"]
+    assert params["age"]["type"] == "int"
 
 
 def test_all_of_body_sent_from_flags(tmp_path, body_endpoint):
@@ -158,9 +158,7 @@ def test_body_without_properties_still_accepts_json(
     assert json.loads(result.stdout)["body"] == payload
 
 
-def test_all_of_property_keeps_its_type():
-    from mcp2cli import resolve_refs
-
+def test_all_of_property_keeps_its_type(tmp_path, body_endpoint):
     body = {
         "type": "object",
         "properties": {
@@ -170,10 +168,12 @@ def test_all_of_property_keeps_its_type():
             }
         },
     }
-    [cmd] = extract_openapi_commands(resolve_refs(_spec("http://unused", body)))
-    [owner] = cmd.params
-    assert owner.description == "Who owns it (JSON object)"
-    assert owner.schema["type"] == "object"
+    spec = _spec(body_endpoint, body)
+    [owner] = _params(tmp_path, spec).values()
+    assert owner["description"] == "Who owns it (JSON object)"
+    result = _run(tmp_path, spec, "create-pet", "--owner", '{"tag":"dog"}')
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["body"] == {"owner": {"tag": "dog"}}
 
 
 def _multipart_spec(body_schema):
@@ -189,28 +189,26 @@ def _multipart_spec(body_schema):
     return spec
 
 
-def test_all_of_multipart_body_gets_file_flags():
-    from mcp2cli import resolve_refs
-
+def test_all_of_multipart_body_gets_file_flags(tmp_path):
     body = {
         "allOf": [
             {"$ref": "#/components/schemas/Upload"},
             {"type": "object", "properties": {"caption": {"type": "string"}}},
         ]
     }
-    [cmd] = extract_openapi_commands(resolve_refs(_multipart_spec(body)))
-    params = {p.name: p for p in cmd.params}
+    params = _params(tmp_path, _multipart_spec(body))
     assert set(params) == {"file", "caption"}
-    assert params["file"].location == "file"
-    assert params["file"].required
-    assert params["caption"].location == "body"
-    assert cmd.content_type == "multipart/form-data"
-    assert cmd.has_body
+    assert params["file"]["location"] == "file"
+    assert params["file"]["required"]
+    assert params["caption"]["location"] == "body"
 
 
-def test_get_body_gets_no_whole_body_input():
+def test_get_body_gets_no_whole_body_input(tmp_path):
     spec = _spec("http://unused", {"type": "array", "items": {"type": "string"}})
     operation = spec["paths"]["/pets"].pop("post")
     spec["paths"]["/pets"]["get"] = operation
-    [cmd] = extract_openapi_commands(spec)
-    assert not cmd.has_body
+    result = _run(tmp_path, spec, "create-pet", "--help")
+    assert result.returncode == 0, result.stderr
+    assert "create-pet" in result.stdout
+    assert "--req-json" not in result.stdout
+    assert "--stdin" not in result.stdout

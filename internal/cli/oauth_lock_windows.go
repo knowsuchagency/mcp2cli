@@ -1,3 +1,3 @@
 package cli
 
-func oauthLockBusy(err error) bool { return sessionLogBusy(err) }
+func oauthLockBusy(err error) bool { return sharingViolation(err) }

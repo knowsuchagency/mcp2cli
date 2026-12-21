@@ -9,244 +9,18 @@ from pathlib import Path
 import pytest
 from conftest import CLI
 
-from mcp2cli import (
-    _BAKE_NAME_RE,
-    BakeConfig,
-    CommandDef,
-    _baked_to_argv,
-    _load_baked,
-    _load_baked_all,
-    _parser_branding,
-    _save_baked_all,
-    filter_commands,
-)
-
 MCP_SERVER = str(Path(__file__).parent / "mcp_test_server.py")
-WRAPPER_SUFFIX = ".cmd" if os.name == "nt" and "MCP2CLI_BINARY" in os.environ else ""
+WRAPPER_SUFFIX = ".cmd" if os.name == "nt" else ""
 
 
-# ---------------------------------------------------------------------------
-# Unit tests: filter_commands
-# ---------------------------------------------------------------------------
-
-
-class TestFilterCommands:
-    def _cmds(self):
-        return [
-            CommandDef(name="list-pets", method="GET"),
-            CommandDef(name="create-pet", method="POST"),
-            CommandDef(name="delete-pet", method="DELETE"),
-            CommandDef(name="update-pet", method="PUT"),
-            CommandDef(name="echo", tool_name="echo"),  # MCP, no method
-        ]
-
-    def test_no_filters(self):
-        cmds = self._cmds()
-        assert filter_commands(cmds) == cmds
-
-    def test_methods_filter(self):
-        result = filter_commands(self._cmds(), methods=["GET", "POST"])
-        names = [c.name for c in result]
-        assert "list-pets" in names
-        assert "create-pet" in names
-        assert "delete-pet" not in names
-        assert "update-pet" not in names
-        # MCP commands (no method) pass through
-        assert "echo" in names
-
-    def test_include_filter(self):
-        result = filter_commands(self._cmds(), include=["list-*"])
-        assert [c.name for c in result] == ["list-pets"]
-
-    def test_exclude_filter(self):
-        result = filter_commands(self._cmds(), exclude=["delete-*", "update-*"])
-        names = [c.name for c in result]
-        assert "list-pets" in names
-        assert "create-pet" in names
-        assert "delete-pet" not in names
-        assert "update-pet" not in names
-
-    def test_combined_filters(self):
-        # methods=GET,POST + exclude delete-* => list-pets, create-pet, echo
-        result = filter_commands(
-            self._cmds(), methods=["GET", "POST"], exclude=["create-*"]
-        )
-        names = [c.name for c in result]
-        assert names == ["list-pets", "echo"]
-
-    def test_include_and_exclude(self):
-        # include *-pet, exclude delete-*
-        result = filter_commands(
-            self._cmds(), include=["*-pet"], exclude=["delete-*"]
-        )
-        names = [c.name for c in result]
-        assert "create-pet" in names
-        assert "update-pet" in names
-        assert "delete-pet" not in names
-        assert "list-pets" not in names  # list-pets not matched by *-pet
-
-    def test_case_insensitive_methods(self):
-        result = filter_commands(self._cmds(), methods=["get"])
-        names = [c.name for c in result]
-        assert "list-pets" in names
-
-
-# ---------------------------------------------------------------------------
-# Unit tests: config CRUD
-# ---------------------------------------------------------------------------
-
-
-class TestConfigCRUD:
-    def test_round_trip(self, tmp_path, monkeypatch):
-        import mcp2cli
-
-        monkeypatch.setattr(mcp2cli, "BAKED_FILE", tmp_path / "baked.json")
-        data = {
-            "test": {
-                "source_type": "spec",
-                "source": "https://example.com/spec.json",
-                "include": [],
-                "exclude": [],
-                "methods": [],
-            }
-        }
-        _save_baked_all(data)
-        loaded = _load_baked_all()
-        assert loaded == data
-
-    def test_load_missing(self, tmp_path, monkeypatch):
-        import mcp2cli
-
-        monkeypatch.setattr(mcp2cli, "BAKED_FILE", tmp_path / "nope.json")
-        assert _load_baked_all() == {}
-
-    def test_load_single(self, tmp_path, monkeypatch):
-        import mcp2cli
-
-        monkeypatch.setattr(mcp2cli, "BAKED_FILE", tmp_path / "baked.json")
-        data = {"foo": {"source_type": "mcp", "source": "http://x"}}
-        _save_baked_all(data)
-        assert _load_baked("foo") == data["foo"]
-        assert _load_baked("bar") is None
-
-
-# ---------------------------------------------------------------------------
-# Unit tests: name validation
-# ---------------------------------------------------------------------------
-
-
-class TestNameValidation:
-    def test_valid_names(self):
-        for name in ["petstore", "my-api", "a1", "x-y-z"]:
-            assert _BAKE_NAME_RE.match(name), f"{name} should be valid"
-
-    def test_invalid_names(self):
-        for name in ["1abc", "Abc", "a_b", "-foo", ""]:
-            assert not _BAKE_NAME_RE.match(name), f"{name} should be invalid"
-
-
-# ---------------------------------------------------------------------------
-# Unit tests: _baked_to_argv
-# ---------------------------------------------------------------------------
-
-
-class TestBakedToArgv:
-    def test_spec_mode(self):
-        cfg = {
-            "source_type": "spec",
-            "source": "https://example.com/spec.json",
-            "base_url": "https://api.example.com",
-            "auth_headers": [["Authorization", "env:TOKEN"]],
-            "env_vars": {},
-            "cache_ttl": 7200,
-            "transport": "auto",
-            "oauth": False,
-        }
-        argv = _baked_to_argv(cfg)
-        assert "--spec" in argv
-        assert "https://example.com/spec.json" in argv
-        assert "--base-url" in argv
-        assert "--auth-header" in argv
-        assert "Authorization:env:TOKEN" in argv
-        assert "--cache-ttl" in argv
-        assert "7200" in argv
-
-    def test_mcp_stdio_mode(self):
-        cfg = {
-            "source_type": "mcp_stdio",
-            "source": "npx @mcp/github",
-            "auth_headers": [],
-            "env_vars": {"GH_TOKEN": "abc"},
-            "cache_ttl": 3600,
-            "transport": "auto",
-            "oauth": False,
-        }
-        argv = _baked_to_argv(cfg)
-        assert "--mcp-stdio" in argv
-        assert "npx @mcp/github" in argv
-        assert "--env" in argv
-        assert "GH_TOKEN=abc" in argv
-
-    def test_oauth_flags(self):
-        cfg = {
-            "source_type": "mcp",
-            "source": "https://mcp.example.com",
-            "auth_headers": [],
-            "env_vars": {},
-            "cache_ttl": 3600,
-            "transport": "sse",
-            "oauth": True,
-            "oauth_client_id": "env:CID",
-            "oauth_client_secret": "env:CSEC",
-            "oauth_scope": "read write",
-        }
-        argv = _baked_to_argv(cfg)
-        assert "--oauth" in argv
-        assert "--oauth-client-id" in argv
-        assert "--oauth-client-secret" in argv
-        assert "--oauth-scope" in argv
-        assert "--transport" in argv
-        assert "sse" in argv
-        assert "--oauth-redirect-uri" not in argv
-
-    def test_oauth_redirect_uri_roundtrip(self):
-        custom_uri = "http://localhost:18080/oauth/callback"
-        cfg = {
-            "source_type": "mcp",
-            "source": "https://mcp.example.com",
-            "auth_headers": [],
-            "env_vars": {},
-            "cache_ttl": 3600,
-            "transport": "auto",
-            "oauth": True,
-            "oauth_client_id": None,
-            "oauth_client_secret": None,
-            "oauth_scope": None,
-            "oauth_redirect_uri": custom_uri,
-        }
-        argv = _baked_to_argv(cfg)
-        assert "--oauth-redirect-uri" in argv
-        idx = argv.index("--oauth-redirect-uri")
-        assert argv[idx + 1] == custom_uri
-
-    def test_oauth_redirect_uri_none_omitted(self):
-        cfg = {
-            "source_type": "mcp",
-            "source": "https://mcp.example.com",
-            "auth_headers": [],
-            "env_vars": {},
-            "cache_ttl": 3600,
-            "transport": "auto",
-            "oauth": True,
-            "oauth_redirect_uri": None,
-        }
-        argv = _baked_to_argv(cfg)
-        assert "--oauth-redirect-uri" not in argv
-
-
-# ---------------------------------------------------------------------------
-# Integration tests (subprocess-based)
-# ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def wrapper_home(tmp_path, monkeypatch):
+    # Even removing a config with no wrapper_path checks the default bin directory.
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return home
 
 
 def _run(*args, config_dir=None, cache_dir=None, cwd=None):
@@ -425,14 +199,16 @@ class TestBakeCreateAndUse:
         assert r.returncode != 0
         assert "no baked tool" in r.stderr
 
-    def test_parser_branding_from_bake_config(self):
-        assert _parser_branding(None)[0] == "mcp2cli"
-        cfg = BakeConfig(prog="petstore", description="petstore cli")
-        assert _parser_branding(cfg) == ("petstore", "petstore cli")
-        cfg_default_desc = BakeConfig(prog="petstore")
-        prog, description = _parser_branding(cfg_default_desc)
-        assert prog == "petstore"
-        assert "Turn any MCP server" in description
+    @pytest.mark.parametrize("name", ["petstore", "my-api", "a1", "x-y-z"])
+    def test_default_baked_help(self, name, petstore_spec_file):
+        plain = _run("--spec", petstore_spec_file, "--help")
+        assert plain.returncode == 0, plain.stderr
+        assert plain.stdout.startswith("usage: mcp2cli ")
+        created = _run("bake", "create", name, "--spec", petstore_spec_file)
+        assert created.returncode == 0, created.stderr
+        baked = _run(f"@{name}", "--help")
+        assert baked.returncode == 0, baked.stderr
+        assert baked.stdout == plain.stdout.replace("usage: mcp2cli ", f"usage: {name} ", 1)
 
     def test_baked_help_uses_name_and_description(self, tmp_path, petstore_server):
         cfg_dir = tmp_path / "config"
@@ -455,12 +231,12 @@ class TestBakeCreateAndUse:
         assert "usage: petstore" in r.stdout
         assert "petstore cli" in r.stdout
 
-    def test_invalid_name_rejected(self, tmp_path):
+    @pytest.mark.parametrize("name", ["Bad-Name", "1abc", "Abc", "a_b", "-foo", ""])
+    def test_invalid_name_rejected(self, tmp_path, name):
         cfg_dir = tmp_path / "config"
         cache_dir = tmp_path / "cache"
         r = _run(
-            "bake", "create", "Bad-Name",
-            "--mcp-stdio", f"{sys.executable} {MCP_SERVER}",
+            "bake", "create", "--spec", "unused.json", "--", name,
             config_dir=cfg_dir, cache_dir=cache_dir,
         )
         assert r.returncode != 0
@@ -477,6 +253,17 @@ class TestBakeCreateAndUse:
 
 
 class TestBakeOpenAPI:
+    def test_combined_filters(self, petstore_spec_file):
+        result = _run(
+            "bake", "create", "pets", "--spec", petstore_spec_file,
+            "--methods", "get,post,delete,put", "--include", "*-pet",
+            "--exclude", "delete-*,update-*",
+        )
+        assert result.returncode == 0, result.stderr
+        listing = _run("@pets", "--list", "--compact")
+        assert listing.returncode == 0, listing.stderr
+        assert listing.stdout.strip() == "create-pet get-pet"
+
     def test_openapi_with_methods_filter(self, tmp_path, petstore_server):
         cfg_dir = tmp_path / "config"
         cache_dir = tmp_path / "cache"
@@ -519,8 +306,9 @@ class TestBakeInstall:
         assert wrapper.exists()
         content = wrapper.read_text()
         assert "@inst-test" in content
-        # Clean up
-        wrapper.unlink()
+        r = _run("bake", "remove", "inst-test", config_dir=cfg_dir, cache_dir=cache_dir)
+        assert r.returncode == 0, r.stderr
+        assert not wrapper.exists()
 
     def test_install_custom_dir(self, tmp_path):
         cfg_dir = tmp_path / "config"
@@ -632,8 +420,7 @@ class TestBakeShowMasking:
         assert cfg["oauth_client_secret"] == ref
         assert cfg["auth_headers"] == [["X-Key", ref]]
 
-    def test_masking_does_not_change_what_the_baked_tool_sends(self, tmp_path, monkeypatch):
-        import mcp2cli
+    def test_masking_does_not_change_what_the_baked_tool_sends(self, tmp_path):
 
         cfg_dir, cache_dir = tmp_path / "config", tmp_path / "cache"
         secret, token = "sk-super-secret-value", "Bearer tok-abcdef123456"
@@ -645,211 +432,69 @@ class TestBakeShowMasking:
         )
         self._show(cfg_dir, cache_dir, "mask-run")
 
-        # What `mcp2cli @mask-run ...` would run with: the real credentials.
-        monkeypatch.setattr(mcp2cli, "BAKED_FILE", cfg_dir / "baked.json")
-        argv = _baked_to_argv(_load_baked("mask-run"))
-        assert secret in argv
-        assert f"Authorization:{token}" in argv
+        stored = json.loads((cfg_dir / "baked.json").read_text())["mask-run"]
+        assert stored["oauth_client_secret"] == secret
+        assert stored["auth_headers"] == [["Authorization", token]]
 
 
 class TestBakeRemoveWrapperSafety:
     """`bake remove` must only delete wrappers mcp2cli itself installed."""
 
-    def _baked(self, monkeypatch, tmp_path, name, extra=None):
-        import mcp2cli
-        cfg_dir = tmp_path / "config"
-        cfg_dir.mkdir(parents=True, exist_ok=True)
-        monkeypatch.setattr(mcp2cli, "CONFIG_DIR", cfg_dir)
-        monkeypatch.setattr(mcp2cli, "BAKED_FILE", cfg_dir / "baked.json")
-        config = {"source_type": "mcp", "source": "https://example.com/mcp"}
-        config.update(extra or {})
-        mcp2cli._save_baked_all({name: config})
-        return mcp2cli
+    @pytest.fixture
+    def tool(self):
+        result = _run("bake", "create", "mytool", "--mcp", "https://example.com/mcp")
+        assert result.returncode == 0, result.stderr
+        return "mytool" + WRAPPER_SUFFIX
 
-    def test_foreign_file_with_the_same_name_is_left_alone(
-        self, monkeypatch, tmp_path
-    ):
-        home = tmp_path / "home"
-        (home / ".local" / "bin").mkdir(parents=True)
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    def _remove(self, cwd=None):
+        result = _run("bake", "remove", "mytool", cwd=cwd)
+        assert result.returncode == 0, result.stderr
+        assert _run("bake", "show", "mytool").returncode != 0
 
-        victim = home / ".local" / "bin" / "jq"
-        victim.write_text("#!/bin/sh\n# the user's own jq\n")
+    @pytest.mark.parametrize("custom", [False, True])
+    def test_foreign_default_file_is_preserved(self, tool, wrapper_home, tmp_path, custom):
+        victim = wrapper_home / ".local" / "bin" / tool
+        victim.parent.mkdir(parents=True)
+        victim.write_text("unrelated executable")
+        scripts = tmp_path / "scripts"
+        if custom:
+            result = _run("bake", "install", "mytool", "--dir", str(scripts))
+            assert result.returncode == 0, result.stderr
+            assert (scripts / tool).is_file()
+        self._remove()
+        assert victim.read_text() == "unrelated executable"
+        assert not (scripts / tool).exists()
 
-        m = self._baked(monkeypatch, tmp_path, "jq")
-        m._bake_remove(["jq"])
-
-        assert victim.exists()
-        assert "the user's own jq" in victim.read_text()
-        assert m._load_baked("jq") is None
-
-    def test_wrapper_we_installed_is_removed(self, monkeypatch, tmp_path):
-        home = tmp_path / "home"
-        (home / ".local" / "bin").mkdir(parents=True)
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-
-        m = self._baked(monkeypatch, tmp_path, "mytool")
-        m._bake_install(["mytool"])
-        wrapper = home / ".local" / "bin" / "mytool"
-        assert wrapper.exists()
-
-        m._bake_remove(["mytool"])
-        assert not wrapper.exists()
-
-    def test_wrapper_installed_with_custom_dir_is_removed(
-        self, monkeypatch, tmp_path
-    ):
-        home = tmp_path / "home"
-        (home / ".local" / "bin").mkdir(parents=True)
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-
-        custom = tmp_path / "scripts"
-        m = self._baked(monkeypatch, tmp_path, "mytool")
-        m._bake_install(["mytool", "--dir", str(custom)])
-        wrapper = custom / "mytool"
-        assert wrapper.exists()
-
-        m._bake_remove(["mytool"])
-        assert not wrapper.exists()
-
-    def test_custom_dir_install_does_not_touch_default_dir(
-        self, monkeypatch, tmp_path
-    ):
-        home = tmp_path / "home"
-        (home / ".local" / "bin").mkdir(parents=True)
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-
-        # An unrelated binary sits at the default location under the same name.
-        decoy = home / ".local" / "bin" / "mytool"
-        decoy.write_text("#!/bin/sh\n# unrelated\n")
-
-        custom = tmp_path / "scripts"
-        m = self._baked(monkeypatch, tmp_path, "mytool")
-        m._bake_install(["mytool", "--dir", str(custom)])
-        m._bake_remove(["mytool"])
-
-        assert not (custom / "mytool").exists()
-        assert decoy.exists()
-
-    def test_relative_dir_wrapper_is_removed_from_a_different_cwd(
-        self, monkeypatch, tmp_path
-    ):
-        home = tmp_path / "home"
-        (home / ".local" / "bin").mkdir(parents=True)
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-
-        project = tmp_path / "project"
-        elsewhere = tmp_path / "elsewhere"
-        (project / "scripts").mkdir(parents=True)
-        (elsewhere / "scripts").mkdir(parents=True)
-
-        m = self._baked(monkeypatch, tmp_path, "mytool")
-        monkeypatch.chdir(project)
-        m._bake_install(["mytool", "--dir", "./scripts"])
-        installed = project / "scripts" / "mytool"
-        assert installed.exists()
-
-        # A byte-identical wrapper of the same name sits at the same *relative*
-        # path below the directory `bake remove` runs from; only the recorded
-        # absolute destination tells the two apart.
-        decoy = elsewhere / "scripts" / "mytool"
-        decoy.write_text(installed.read_text())
-
-        monkeypatch.chdir(elsewhere)
-        m._bake_remove(["mytool"])
-
-        assert not installed.exists()
-        assert decoy.exists()
-
-    def test_wrapper_in_a_symlinked_dir_is_removed_without_touching_neighbours(
-        self, monkeypatch, tmp_path
-    ):
-        home = tmp_path / "home"
-        (home / ".local" / "bin").mkdir(parents=True)
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-
+    def test_symlinked_install_dir(self, tool, tmp_path):
         real = tmp_path / "real_bin"
         real.mkdir()
-        neighbour = real / "othertool"
-        neighbour.write_text("#!/bin/sh\n# the user's own othertool\n")
+        neighbour = real / "other"
+        neighbour.write_text("unrelated executable")
         link = tmp_path / "link_bin"
-        link.symlink_to(real)
+        if os.name == "nt":
+            # Directory junctions don't require Windows symlink privileges.
+            subprocess.run(["cmd", "/c", "mklink", "/J", link, real], check=True)
+        else:
+            link.symlink_to(real, target_is_directory=True)
+        result = _run("bake", "install", "mytool", "--dir", str(link))
+        assert result.returncode == 0, result.stderr
+        assert (real / tool).is_file()
+        self._remove()
+        assert not (real / tool).exists()
+        assert neighbour.read_text() == "unrelated executable"
 
-        m = self._baked(monkeypatch, tmp_path, "mytool")
-        m._bake_install(["mytool", "--dir", str(link)])
-        assert (real / "mytool").exists()
-
-        m._bake_remove(["mytool"])
-
-        assert not (real / "mytool").exists()
-        assert neighbour.exists()
-
-    def test_symlink_squatting_the_recorded_path_is_not_followed(
-        self, monkeypatch, tmp_path
-    ):
-        home = tmp_path / "home"
-        (home / ".local" / "bin").mkdir(parents=True)
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-
-        custom = tmp_path / "scripts"
-        m = self._baked(monkeypatch, tmp_path, "mytool")
-        m._bake_install(["mytool", "--dir", str(custom)])
-        wrapper = custom / "mytool"
-
-        # Something replaced our file with a link to an unrelated wrapper.
-        target = tmp_path / "other-wrapper"
-        target.write_text(
-            f"#!/bin/sh\n{m._WRAPPER_MARKER}\nexec mcp2cli @othertool \"$@\"\n"
-        )
-        wrapper.unlink()
-        wrapper.symlink_to(target)
-
-        m._bake_remove(["mytool"])
-
-        assert target.exists()
-
-    def test_legacy_relative_recorded_path_is_left_alone(self, monkeypatch, tmp_path):
-        home = tmp_path / "home"
-        (home / ".local" / "bin").mkdir(parents=True)
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-
-        import mcp2cli
-
-        project = tmp_path / "project"
-        (project / "scripts").mkdir(parents=True)
-        bystander = project / "scripts" / "mytool"
-        bystander.write_text(f"#!/bin/sh\n{mcp2cli._WRAPPER_MARKER}\n")
-
-        # An older version stored --dir verbatim; the directory it was relative
-        # to is unknowable, so nothing below the current one may be deleted.
-        m = self._baked(
-            monkeypatch, tmp_path, "mytool", extra={"wrapper_path": "scripts/mytool"}
-        )
-        monkeypatch.chdir(project)
-        m._bake_remove(["mytool"])
-
-        assert bystander.exists()
-        assert m._load_baked("mytool") is None
-
-    def test_remove_succeeds_when_no_wrapper_was_installed(
-        self, monkeypatch, tmp_path
-    ):
-        home = tmp_path / "home"
-        (home / ".local" / "bin").mkdir(parents=True)
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-
-        m = self._baked(monkeypatch, tmp_path, "mytool")
-        m._bake_remove(["mytool"])
-        assert m._load_baked("mytool") is None
+    def test_legacy_relative_recorded_path_is_left_alone(self, tool, tmp_path):
+        scripts = tmp_path / "scripts"
+        result = _run("bake", "install", "mytool", "--dir", str(scripts))
+        assert result.returncode == 0, result.stderr
+        original = (scripts / tool).read_bytes()
+        # Older versions stored --dir verbatim, relative to an unknown cwd.
+        config = Path(os.environ["MCP2CLI_CONFIG_DIR"]) / "baked.json"
+        tools = json.loads(config.read_text())
+        tools["mytool"]["wrapper_path"] = str(Path("scripts") / tool)
+        config.write_text(json.dumps(tools))
+        self._remove(cwd=tmp_path)
+        assert (scripts / tool).read_bytes() == original
 
 
 class TestBakeRemoveAcrossWorkingDirectories:

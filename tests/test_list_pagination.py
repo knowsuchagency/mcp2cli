@@ -1,8 +1,6 @@
 """resources/list, resources/templates/list and prompts/list must follow nextCursor.
 
-The MCP spec lets a server paginate every list operation. tools/list already
-loops (`_list_all_tools`); these tests pin the same behaviour for the other
-three, on both the one-shot CLI path and the `--session` daemon path.
+Exercise both the one-shot CLI path and the persistent session daemon.
 """
 
 import json
@@ -15,8 +13,6 @@ from pathlib import Path
 
 import pytest
 from conftest import CLI
-
-import mcp2cli
 
 TESTS_DIR = str(Path(__file__).parent)
 PAGE_SIZE = 2
@@ -62,14 +58,9 @@ SERVER = textwrap.dedent(
 )
 
 CASES = [
-    ("--list-resources", "list_resources", "name", [f"res{i}" for i in range(TOTAL)]),
-    (
-        "--list-resource-templates",
-        "list_resource_templates",
-        "name",
-        [f"tpl{i}" for i in range(TOTAL)],
-    ),
-    ("--list-prompts", "list_prompts", "name", [f"prompt{i}" for i in range(TOTAL)]),
+    ("--list-resources", [f"res{i}" for i in range(TOTAL)]),
+    ("--list-resource-templates", [f"tpl{i}" for i in range(TOTAL)]),
+    ("--list-prompts", [f"prompt{i}" for i in range(TOTAL)]),
 ]
 
 
@@ -80,8 +71,8 @@ def paged_server_cmd(tmp_path):
     return f"{sys.executable} {path}"
 
 
-@pytest.mark.parametrize(("flag", "action", "key", "expected"), CASES)
-def test_one_shot_list_follows_next_cursor(paged_server_cmd, flag, action, key, expected):
+@pytest.mark.parametrize(("flag", "expected"), CASES)
+def test_one_shot_list_follows_next_cursor(paged_server_cmd, flag, expected):
     r = subprocess.run(
         [*CLI, "--mcp-stdio", paged_server_cmd, flag],
         capture_output=True,
@@ -89,18 +80,7 @@ def test_one_shot_list_follows_next_cursor(paged_server_cmd, flag, action, key, 
         timeout=60,
     )
     assert r.returncode == 0, r.stderr
-    assert [item[key] for item in json.loads(r.stdout)] == expected
-
-
-@pytest.mark.parametrize(("flag", "action", "key", "expected"), CASES)
-def test_session_list_follows_next_cursor(
-    session_home, started, paged_server_cmd, flag, action, key, expected
-):
-    name = "paged"
-    mcp2cli.session_start(name, paged_server_cmd, True, [], {})
-    started.append(name)
-    result = mcp2cli._session_request(name, action)
-    assert [item[key] for item in result] == expected
+    assert [item["name"] for item in json.loads(r.stdout)] == expected
 
 
 @pytest.mark.parametrize("transport", ["tcp", "unix"] if hasattr(socket, "AF_UNIX") else ["tcp"])
@@ -117,9 +97,9 @@ def test_session_cli_pagination(transport, monkeypatch, paged_server_cmd, sessio
         assert meta["endpoint"]["kind"] == transport
         if os.name != "nt":
             assert (session_home / f"{name}.json").stat().st_mode & 0o777 == 0o600
-        for flag, _, key, expected in CASES:
+        for flag, expected in CASES:
             rows = json.loads(invoke("--session", name, flag))
-            assert [row[key] for row in rows] == expected
+            assert [row["name"] for row in rows] == expected
     finally:
         invoke("--session-stop", name)
     assert not (session_home / f"{name}.json").exists()

@@ -20,8 +20,6 @@ func secureSessionDir(path string, info os.FileInfo) error {
 	return nil
 }
 
-func sessionLogBusy(error) bool { return false }
-
 // Serialize lifecycle changes, including the interval before the daemon
 // publishes its endpoint. A crashing starter releases the kernel lock.
 func lockSession(path string) (func(), error) {

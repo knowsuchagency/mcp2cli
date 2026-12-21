@@ -9,7 +9,5 @@ wheels/
 # Virtual environments
 .venv
 
-# Local gateway credentials and port build outputs
+# Local gateway credentials
 .omp/.mcp.json
-ports/rust/target/
-ports/effect/node_modules/

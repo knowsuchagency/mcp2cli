@@ -1,15 +1,7 @@
 """A minimal MCP server double, implemented against the wire protocol.
 
-Deliberately free of any `mcp` SDK import. The SDK's *server* API changed
-shape between 1.x and 2.x (2.0 dropped the `Server.list_tools()` decorators in
-favour of `add_request_handler`), so a fixture built on it stops working the
-moment we test another SDK major -- which is exactly when we most need the
-coverage. The JSON-RPC wire format did *not* change, so speaking it directly
-lets one fixture serve every SDK version.
-
-Field names here are the camelCase wire names. SDK 2.0 renamed the Python
-attributes to snake_case but kept camelCase as serialization aliases, so the
-same payload validates on both majors.
+The fixture speaks JSON-RPC directly, so tests exercise the same wire
+messages across transports without installing an MCP SDK.
 
 Shared by `mcp_test_server.py` (stdio) and `_mcp_http_server.py` (HTTP).
 """
@@ -333,8 +325,7 @@ def _complete(params: dict) -> dict:
 
 def _result(method: str, params: dict) -> dict:
     if method == "initialize":
-        # Echo the client's protocol version back rather than pinning one, so
-        # this double stays valid as the SDK advances its LATEST_PROTOCOL_VERSION.
+        # Negotiate the version requested by the client.
         return {
             "protocolVersion": params.get("protocolVersion", "2025-06-18"),
             "capabilities": {

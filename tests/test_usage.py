@@ -1,266 +1,106 @@
-"""Tests for usage-aware tool ranking (--sort, --top, --compact)."""
+"""Usage-aware ranking and listing through the native CLI."""
 
+import hashlib
 import json
 import os
+import subprocess
+from datetime import datetime
 from pathlib import Path
-from unittest import mock
 
 import pytest
-
-from mcp2cli import (
-    USAGE_FILE,
-    CommandDef,
-    _load_usage,
-    _resolve_sort_mode,
-    _save_usage,
-    _source_hash_for,
-    list_mcp_commands,
-    list_openapi_commands,
-    list_graphql_commands,
-    record_usage,
-    sort_commands,
-)
+from conftest import CLI
 
 
-@pytest.fixture(autouse=True)
-def tmp_usage_file(tmp_path, monkeypatch):
-    """Redirect USAGE_FILE to a temp location for every test."""
-    usage_path = tmp_path / "usage.json"
-    monkeypatch.setattr("mcp2cli.USAGE_FILE", usage_path)
-    monkeypatch.setattr("mcp2cli.CACHE_DIR", tmp_path)
-    return usage_path
+def _run(*args):
+    result = subprocess.run(
+        [*CLI, *args], capture_output=True, encoding="utf-8", timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
 
 
-# ---------------------------------------------------------------------------
-# _load_usage / _save_usage
-# ---------------------------------------------------------------------------
+@pytest.fixture
+def usage_file():
+    return Path(os.environ["MCP2CLI_CACHE_DIR"]) / "usage.json"
 
 
-class TestLoadSaveUsage:
-    def test_load_empty(self, tmp_usage_file):
-        assert _load_usage() == {}
+def test_rank_by_usage_and_recency(petstore_spec_file, petstore_server, usage_file):
+    spec = ("--spec", petstore_spec_file, "--base-url", f"{petstore_server}/api/v1")
+    listing = (*spec, "--list", "--compact")
+    original = "list-pets create-pet get-pet delete-pet update-pet"
+    assert _run(*listing) == original
+    assert _run(*listing, "--sort", "usage") == original
+    assert not usage_file.exists()
 
-    def test_roundtrip(self, tmp_usage_file):
-        data = {"abc123": {"my-tool": {"count": 5, "last_used": "2026-01-01T00:00:00+00:00"}}}
-        _save_usage(data)
-        assert _load_usage() == data
+    for _ in range(3):
+        _run(*spec, "get-pet", "--pet-id", "1")
+    _run(*spec, "list-pets")
+    key = hashlib.sha256(petstore_spec_file.encode()).hexdigest()[:16]
+    history = json.loads(usage_file.read_text())
+    assert set(history) == {key}
+    bucket = history[key]
+    assert {k: v["count"] for k, v in bucket.items()} == {"get-pet": 3, "list-pets": 1}
+    for record in bucket.values():
+        assert datetime.fromisoformat(record["last_used"]).tzinfo is not None
 
-    def test_load_corrupt_json(self, tmp_usage_file):
-        tmp_usage_file.write_text("{bad json")
-        assert _load_usage() == {}
+    # No dependence on wall clock granularity or the ordering of equal timestamps.
+    bucket["get-pet"]["last_used"] = "2020-01-01T00:00:00+00:00"
+    bucket["list-pets"]["last_used"] = "2020-01-02T00:00:00+00:00"
+    usage_file.write_text(json.dumps(history))
+    assert _run(*listing) == "get-pet list-pets create-pet delete-pet update-pet"
+    assert _run(*listing, "--sort", "usage", "--top", "2") == "get-pet list-pets"
+    assert _run(*listing, "--sort", "recent") == "list-pets get-pet create-pet delete-pet update-pet"
+    assert _run(*listing, "--sort", "default") == original
+    assert _run(*listing, "--sort", "alpha") == " ".join(sorted(original.split()))
 
-    def test_load_invalid_utf8(self, tmp_usage_file):
-        tmp_usage_file.write_bytes(b'{"tool": "\xff"}')
-        assert _load_usage() == {}
-
-    def test_serialization_errors_propagate(self):
-        with pytest.raises(TypeError):
-            _save_usage({"tool": object()})
-
-
-# ---------------------------------------------------------------------------
-# record_usage
-# ---------------------------------------------------------------------------
-
-
-class TestRecordUsage:
-    def test_unavailable_cache_directory_does_not_fail_the_command(
-        self, tmp_path, monkeypatch
-    ):
-        blocked = tmp_path / "cache"
-        blocked.write_text("occupied")
-        monkeypatch.setattr("mcp2cli.CACHE_DIR", blocked)
-        monkeypatch.setattr("mcp2cli.USAGE_FILE", blocked / "usage.json")
-
-        record_usage("src1", "tool-a")
-        assert blocked.read_text() == "occupied"
-
-    def test_failed_replace_preserves_previous_counts(self, tmp_usage_file):
-        record_usage("src1", "tool-a")
-        with mock.patch.object(os, "replace", side_effect=OSError("disk full")):
-            record_usage("src1", "tool-a")
-
-        assert _load_usage()["src1"]["tool-a"]["count"] == 1
-        assert list(tmp_usage_file.parent.glob("usage.json*")) == [tmp_usage_file]
-
-    def test_first_call(self, tmp_usage_file):
-        record_usage("src1", "tool-a")
-        usage = _load_usage()
-        assert usage["src1"]["tool-a"]["count"] == 1
-        assert usage["src1"]["tool-a"]["last_used"] != ""
-
-    def test_increment(self, tmp_usage_file):
-        record_usage("src1", "tool-a")
-        record_usage("src1", "tool-a")
-        record_usage("src1", "tool-a")
-        assert _load_usage()["src1"]["tool-a"]["count"] == 3
-
-    def test_multiple_tools(self, tmp_usage_file):
-        record_usage("src1", "tool-a")
-        record_usage("src1", "tool-b")
-        record_usage("src1", "tool-a")
-        usage = _load_usage()
-        assert usage["src1"]["tool-a"]["count"] == 2
-        assert usage["src1"]["tool-b"]["count"] == 1
-
-    def test_multiple_sources(self, tmp_usage_file):
-        record_usage("src1", "tool-a")
-        record_usage("src2", "tool-a")
-        usage = _load_usage()
-        assert usage["src1"]["tool-a"]["count"] == 1
-        assert usage["src2"]["tool-a"]["count"] == 1
+    other = ("--spec", f"{petstore_server}/openapi.json", *spec[2:])
+    assert _run(*other, "--list", "--compact") == original
+    _run(*other, "get-pet", "--pet-id", "1")
+    other_key = hashlib.sha256(other[1].encode()).hexdigest()[:16]
+    saved = json.loads(usage_file.read_text())
+    assert saved[key] == bucket
+    assert saved[other_key]["get-pet"]["count"] == 1
 
 
-# ---------------------------------------------------------------------------
-# _source_hash_for
-# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("damage", [b"{bad json", b'{"tool": "\xff"}'])
+def test_corrupt_history_is_replaced(usage_file, damage, mcp_test_server_cmd):
+    usage_file.parent.mkdir(exist_ok=True)
+    usage_file.write_bytes(damage)
+    source = ("--mcp-stdio", mcp_test_server_cmd)
+    assert _run(*source, "--list", "--compact", "--top", "2") == "echo add-numbers"
+    _run(*source, "add-numbers", "--a", "3", "--b", "5")
+    bucket, = json.loads(usage_file.read_text()).values()
+    assert set(bucket) == {"add_numbers"}
+    assert bucket["add_numbers"]["count"] == 1
+    assert _run(*source, "--list", "--compact", "--top", "2") == "add-numbers echo"
 
 
-class TestSourceHash:
-    def test_deterministic(self):
-        h1 = _source_hash_for("http://example.com")
-        h2 = _source_hash_for("http://example.com")
-        assert h1 == h2
-
-    def test_different_sources(self):
-        h1 = _source_hash_for("http://example.com")
-        h2 = _source_hash_for("http://other.com")
-        assert h1 != h2
-
-    def test_length(self):
-        assert len(_source_hash_for("anything")) == 16
-
-
-# ---------------------------------------------------------------------------
-# sort_commands
-# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("block_parent", [False, True])
+def test_stats_write_failure_does_not_fail_command(
+    usage_file, block_parent, petstore_spec_file, petstore_server,
+):
+    # Block directory creation or the final rename without permission-dependent mocks.
+    if block_parent:
+        occupied = usage_file.parent
+    else:
+        usage_file.mkdir(parents=True)
+        occupied = usage_file / "original"
+    occupied.write_text("occupied")
+    output = _run("--spec", petstore_spec_file, "--base-url", f"{petstore_server}/api/v1", "list-pets")
+    assert json.loads(output)[0]["id"] == 1
+    assert occupied.read_text() == "occupied"
+    if not block_parent:
+        assert list(usage_file.parent.iterdir()) == [usage_file]
 
 
-def _make_commands(names):
-    """Helper to create a list of CommandDef with given names."""
-    return [CommandDef(name=n, tool_name=n, description=f"desc-{n}") for n in names]
+def test_mcp_top(mcp_test_server_cmd):
+    source = ("--mcp-stdio", mcp_test_server_cmd, "--list", "--top", "3")
+    assert _run(*source, "--compact") == "echo add-numbers list-items"
+    rows = _run(*source).splitlines()
+    assert [row.split()[0] for row in rows if row.startswith("  ")] == ["echo", "add-numbers", "list-items"]
 
 
-class TestSortCommands:
-    def test_default_preserves_order(self, tmp_usage_file):
-        cmds = _make_commands(["c", "a", "b"])
-        result = sort_commands(cmds, "default", "src1")
-        assert [c.name for c in result] == ["c", "a", "b"]
-
-    def test_alpha(self, tmp_usage_file):
-        cmds = _make_commands(["c", "a", "b"])
-        result = sort_commands(cmds, "alpha", "src1")
-        assert [c.name for c in result] == ["a", "b", "c"]
-
-    def test_usage_sort(self, tmp_usage_file):
-        record_usage("src1", "b")
-        record_usage("src1", "b")
-        record_usage("src1", "b")
-        record_usage("src1", "a")
-        cmds = _make_commands(["a", "b", "c"])
-        result = sort_commands(cmds, "usage", "src1")
-        assert [c.name for c in result] == ["b", "a", "c"]
-
-    def test_recent_sort(self, tmp_usage_file):
-        record_usage("src1", "a")
-        record_usage("src1", "c")
-        record_usage("src1", "b")  # b is most recent
-        cmds = _make_commands(["a", "b", "c"])
-        result = sort_commands(cmds, "recent", "src1")
-        # b was recorded last, so it should come first
-        assert result[0].name == "b"
-
-    def test_usage_no_data_preserves_order(self, tmp_usage_file):
-        cmds = _make_commands(["c", "a", "b"])
-        result = sort_commands(cmds, "usage", "src1")
-        assert [c.name for c in result] == ["c", "a", "b"]
-
-
-# ---------------------------------------------------------------------------
-# _resolve_sort_mode
-# ---------------------------------------------------------------------------
-
-
-class TestResolveSortMode:
-    def test_explicit_overrides(self, tmp_usage_file):
-        assert _resolve_sort_mode("alpha", "src1") == "alpha"
-
-    def test_default_no_data(self, tmp_usage_file):
-        assert _resolve_sort_mode(None, "src1") == "default"
-
-    def test_default_with_data(self, tmp_usage_file):
-        record_usage("src1", "tool-a")
-        assert _resolve_sort_mode(None, "src1") == "usage"
-
-
-# ---------------------------------------------------------------------------
-# list_mcp_commands with new params
-# ---------------------------------------------------------------------------
-
-
-class TestListMcpCommandsCompact:
-    def test_compact_output(self, capsys, tmp_usage_file):
-        cmds = _make_commands(["tool-a", "tool-b", "tool-c"])
-        list_mcp_commands(cmds, compact=True)
-        out = capsys.readouterr().out.strip()
-        assert out == "tool-a tool-b tool-c"
-
-    def test_top_n(self, capsys, tmp_usage_file):
-        cmds = _make_commands(["a", "b", "c", "d", "e"])
-        list_mcp_commands(cmds, top=3)
-        out = capsys.readouterr().out
-        # Should only show 3 tools
-        lines = [l for l in out.strip().split("\n") if l.strip()]
-        assert len(lines) == 3
-
-    def test_compact_with_top(self, capsys, tmp_usage_file):
-        cmds = _make_commands(["a", "b", "c", "d", "e"])
-        list_mcp_commands(cmds, compact=True, top=2)
-        out = capsys.readouterr().out.strip()
-        assert out == "a b"
-
-    def test_sort_and_top(self, capsys, tmp_usage_file):
-        record_usage("src1", "c")
-        record_usage("src1", "c")
-        record_usage("src1", "c")
-        record_usage("src1", "b")
-        record_usage("src1", "b")
-        record_usage("src1", "a")
-        cmds = _make_commands(["a", "b", "c"])
-        list_mcp_commands(
-            cmds, compact=True, source_hash="src1", sort_mode="usage", top=2
-        )
-        out = capsys.readouterr().out.strip()
-        assert out == "c b"
-
-
-class TestListOpenApiCommandsCompact:
-    def test_compact_output(self, capsys, tmp_usage_file):
-        cmds = [
-            CommandDef(name="get-users", method="get", description="Get users"),
-            CommandDef(name="get-items", method="get", description="Get items"),
-        ]
-        list_openapi_commands(cmds, compact=True)
-        out = capsys.readouterr().out.strip()
-        assert out == "get-users get-items"
-
-
-class TestListGraphqlCommandsCompact:
-    def test_compact_output(self, capsys, tmp_usage_file):
-        cmds = [
-            CommandDef(
-                name="get-user",
-                graphql_operation_type="query",
-                graphql_field_name="getUser",
-                description="Get a user",
-            ),
-            CommandDef(
-                name="create-user",
-                graphql_operation_type="mutation",
-                graphql_field_name="createUser",
-                description="Create a user",
-            ),
-        ]
-        list_graphql_commands(cmds, compact=True)
-        out = capsys.readouterr().out.strip()
-        assert out == "get-user create-user"
+def test_graphql_compact(graphql_server):
+    assert _run("--graphql", graphql_server, "--list", "--compact") == (
+        "users user users-by-ids create-user delete-user"
+    )

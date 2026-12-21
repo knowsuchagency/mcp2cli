@@ -3,156 +3,35 @@
 import json
 import subprocess
 import sys
+from functools import partial
+from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
+from threading import Thread
 
 from conftest import CLI
-
-from mcp2cli import (
-    CommandDef,
-    ParamDef,
-    _ensure_utf8_output,
-    command_to_dict,
-    output_result,
-    print_commands_json,
-)
 
 MCP_SERVER = str(Path(__file__).parent / "mcp_test_server.py")
 
 
-# ---------------------------------------------------------------------------
-# Unit tests: output_result(json_output=True)
-# ---------------------------------------------------------------------------
-
-
-class TestOutputResultJson:
-    def test_dict_emitted_as_json(self, capsys):
-        output_result({"a": 1, "b": [1, 2]}, json_output=True)
-        out = capsys.readouterr().out
-        assert json.loads(out) == {"a": 1, "b": [1, 2]}
-
-    def test_json_string_is_unwrapped(self, capsys):
-        # A string that is itself JSON gets parsed, not double-encoded.
-        output_result('{"x": 42}', json_output=True)
-        out = capsys.readouterr().out
-        assert json.loads(out) == {"x": 42}
-
-    def test_plain_text_becomes_json_string(self, capsys):
-        # Non-JSON prose is emitted as a valid JSON string literal.
-        output_result("just some prose", json_output=True)
-        out = capsys.readouterr().out
-        assert json.loads(out) == "just some prose"
-
-    def test_json_overrides_raw(self, capsys):
-        # --json wins over --raw, still valid JSON.
-        output_result("plain", json_output=True, raw=True)
-        out = capsys.readouterr().out
-        assert json.loads(out) == "plain"
-
-    def test_json_overrides_toon(self, capsys):
-        output_result([{"a": 1}], json_output=True, toon=True)
-        out = capsys.readouterr().out
-        assert json.loads(out) == [{"a": 1}]
-
-    def test_head_applies_in_json_mode(self, capsys):
-        output_result([1, 2, 3, 4, 5], json_output=True, head=2)
-        out = capsys.readouterr().out
-        assert json.loads(out) == [1, 2]
-
-    def test_pretty_indented(self, capsys):
-        output_result({"a": 1}, json_output=True, pretty=True)
-        out = capsys.readouterr().out
-        assert "\n  " in out
-        assert json.loads(out) == {"a": 1}
-
-    def test_non_ascii_emitted_as_utf8(self, capsys):
-        output_result({"content": ["返回首页"]}, json_output=True)
-        out = capsys.readouterr().out
-        assert "\\u" not in out
-        assert json.loads(out) == {"content": ["返回首页"]}
-
-
-# ---------------------------------------------------------------------------
-# Unit tests: command serialization
-# ---------------------------------------------------------------------------
-
-
-class TestCommandSerialization:
-    def _cmd(self):
-        return CommandDef(
-            name="list-pets",
-            description="List all pets",
-            method="get",
-            path="/pets",
-            params=[
-                ParamDef(
-                    name="limit",
-                    original_name="limit",
-                    python_type=int,
-                    required=False,
-                    description="Max items",
-                    location="query",
-                    choices=None,
-                ),
-                ParamDef(
-                    name="status",
-                    original_name="status",
-                    python_type=str,
-                    required=True,
-                    description="Filter",
-                    location="query",
-                    choices=["available", "sold"],
-                ),
-            ],
+def test_plain_text_is_a_json_string(tmp_path):
+    (tmp_path / "message").write_text("just some prose", encoding="utf-8")
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({
+        "openapi": "3.0.3",
+        "paths": {"/message": {"get": {"operationId": "message"}}},
+    }), encoding="utf-8")
+    handler = partial(SimpleHTTPRequestHandler, directory=tmp_path)
+    with HTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = Thread(target=server.handle_request, daemon=True)
+        thread.start()
+        r = subprocess.run(
+            [*CLI, "--spec", str(spec), "--base-url", f"http://127.0.0.1:{server.server_port}",
+             "--json", "--raw", "message"],
+            capture_output=True, encoding="utf-8", timeout=15,
         )
-
-    def test_command_to_dict_shape(self):
-        d = command_to_dict(self._cmd())
-        assert d["name"] == "list-pets"
-        assert d["description"] == "List all pets"
-        assert d["method"] == "GET"
-        assert d["path"] == "/pets"
-        assert len(d["parameters"]) == 2
-        p0 = d["parameters"][0]
-        assert p0 == {
-            "name": "limit",
-            "type": "int",
-            "required": False,
-            "description": "Max items",
-            "location": "query",
-        }
-        # choices included only when present
-        assert d["parameters"][1]["choices"] == ["available", "sold"]
-
-    def test_boolean_param_type(self):
-        cmd = CommandDef(
-            name="flag-cmd",
-            params=[ParamDef(name="force", original_name="force", python_type=None)],
-        )
-        d = command_to_dict(cmd)
-        assert d["parameters"][0]["type"] == "boolean"
-
-    def test_mcp_command_includes_tool_name(self):
-        cmd = CommandDef(name="echo", tool_name="echo", description="Echo")
-        d = command_to_dict(cmd)
-        assert d["toolName"] == "echo"
-        assert "method" not in d  # mode-specific fields omitted when absent
-
-    def test_graphql_command_includes_operation_type(self):
-        cmd = CommandDef(name="users", graphql_operation_type="query")
-        d = command_to_dict(cmd)
-        assert d["operationType"] == "query"
-
-    def test_print_commands_json_array(self, capsys):
-        print_commands_json([self._cmd()])
-        out = capsys.readouterr().out
-        data = json.loads(out)
-        assert isinstance(data, list)
-        assert data[0]["name"] == "list-pets"
-
-    def test_print_commands_json_compact_names(self, capsys):
-        print_commands_json([self._cmd()], compact=True)
-        out = capsys.readouterr().out
-        assert json.loads(out) == ["list-pets"]
+        assert r.returncode == 0, r.stderr
+        assert json.loads(r.stdout) == "just some prose"
+        thread.join(timeout=1)
 
 
 # ---------------------------------------------------------------------------
@@ -176,11 +55,33 @@ class TestOpenAPIJson:
         data = json.loads(r.stdout)
         assert isinstance(data, list)
         names = [c["name"] for c in data]
-        assert "list-pets" in names
-        # each command carries structured parameter metadata
-        listpets = next(c for c in data if c["name"] == "list-pets")
-        assert "parameters" in listpets
+        assert sorted(names) == ["create-pet", "delete-pet", "get-pet", "list-pets", "update-pet"]
+        commands = {c["name"]: c for c in data}
+        listpets = commands["list-pets"]
         assert listpets["method"] == "GET"
+        assert listpets["path"] == "/pets"
+        assert listpets["description"] == "List all pets"
+        assert listpets["parameters"] == [
+            {"name": "limit", "type": "int", "required": False,
+             "description": "Max items to return", "location": "query"},
+            {"name": "status", "type": "str", "required": False,
+             "description": "Filter by status", "location": "query",
+             "choices": ["available", "pending", "sold"]},
+        ]
+        create = commands["create-pet"]
+        assert create["method"] == "POST"
+        assert {p["name"]: p["type"] for p in create["parameters"] if p["location"] == "body"} == {
+            "name": "str", "tag": "str", "age": "int",
+        }
+        assert [p["name"] for p in commands["get-pet"]["parameters"] if p["location"] == "path"] == ["pet-id"]
+
+    def test_json_overrides_toon_and_preserves_head_and_pretty(self, petstore_server):
+        r = self._run(petstore_server, "--json", "--toon", "--pretty", "--head", "1", "list-pets")
+        assert r.returncode == 0, r.stderr
+        assert "TOON CLI" not in r.stderr
+        assert "\n  " in r.stdout
+        [pet] = json.loads(r.stdout)
+        assert pet["id"] == 1
 
     def test_list_json_compact(self, petstore_server):
         r = self._run(petstore_server, "--list", "--json", "--compact")
@@ -218,6 +119,12 @@ class TestMCPStdioJson:
         names = [c["name"] for c in data]
         assert "echo" in names
         assert "add-numbers" in names
+        commands = {c["name"]: c for c in data}
+        assert commands["add-numbers"]["toolName"] == "add_numbers"
+        assert "method" not in commands["echo"]
+        params = {p["name"]: p for p in commands["list-items"]["parameters"]}
+        assert params["recursive"]["type"] == "boolean"
+        assert params["path"]["required"] is True
 
     def test_call_json_emits_full_envelope(self):
         # --json surfaces the full MCP CallToolResult envelope, not just text.
@@ -266,6 +173,15 @@ class TestMCPHttpJson:
         names = [c["name"] for c in data]
         assert "echo" in names
 
+    def test_non_ascii_survives_legacy_console_settings(self, monkeypatch, mcp_http_server):
+        # Use HTTP so the locale change only affects the CLI, not a child server.
+        monkeypatch.setenv("LC_ALL", "C")
+        monkeypatch.setenv("PYTHONIOENCODING", "cp936")
+        r = self._run(mcp_http_server, "--json", "echo", "--message", "返回首页")
+        assert r.returncode == 0, r.stderr
+        assert "返回首页" in r.stdout
+        assert json.loads(r.stdout)["content"][0]["text"] == "返回首页"
+
     def test_call_json_envelope(self, mcp_http_server):
         r = self._run(mcp_http_server, "--json", "echo", "--message", "http json")
         assert r.returncode == 0
@@ -301,54 +217,3 @@ class TestGraphQLJson:
         data = json.loads(r.stdout)
         assert isinstance(data, list)
         assert data[0]["name"] == "Alice"
-
-
-class TestEnsureUtf8Output:
-    """ensure_ascii=False (#62) must not become a crash on legacy consoles."""
-
-    def test_reconfigures_stream_to_utf8(self, monkeypatch):
-        import io
-
-        stream = io.TextIOWrapper(io.BytesIO(), encoding="cp936")
-        monkeypatch.setattr(sys, "stdout", stream)
-        monkeypatch.setattr(sys, "stderr", stream)
-        _ensure_utf8_output()
-        assert stream.encoding.lower().replace("-", "") == "utf8"
-
-    def test_non_ascii_survives_a_cp936_pipe(self, monkeypatch):
-        """The regression this guards: a CJK payload down a non-UTF-8 pipe."""
-        import io
-
-        raw = io.BytesIO()
-        monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp936"))
-        monkeypatch.setattr(sys, "stderr", sys.stdout)
-        _ensure_utf8_output()
-        output_result({"content": ["返回首页"]}, json_output=True)
-        sys.stdout.flush()
-        assert json.loads(raw.getvalue().decode("utf-8")) == {"content": ["返回首页"]}
-
-    def test_stream_without_reconfigure_is_left_alone(self, monkeypatch):
-        class Bare:
-            encoding = "ascii"
-
-        monkeypatch.setattr(sys, "stdout", Bare())
-        monkeypatch.setattr(sys, "stderr", Bare())
-        _ensure_utf8_output()  # must not raise
-
-    def test_unreconfigurable_stream_falls_back_to_escapes(self, monkeypatch):
-        """If UTF-8 is refused, degrade to the pre-#62 shape, never crash."""
-        calls = []
-
-        class Stubborn:
-            encoding = "cp936"
-
-            def reconfigure(self, **kwargs):
-                calls.append(kwargs)
-                if "encoding" in kwargs:
-                    raise OSError("cannot change encoding")
-
-        stream = Stubborn()
-        monkeypatch.setattr(sys, "stdout", stream)
-        monkeypatch.setattr(sys, "stderr", stream)
-        _ensure_utf8_output()
-        assert {"errors": "backslashreplace"} in calls
