@@ -22,7 +22,7 @@ var bakeName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 type bakedTools map[string]object
 
 func loadBaked() bakedTools {
-	data, err := os.ReadFile(filepath.Join(configDir(), "baked.json"))
+	data, err := readPrivate(filepath.Join(configDir(), "baked.json"))
 	var tools bakedTools
 	if err != nil || json.Unmarshal(data, &tools) != nil || tools == nil {
 		return bakedTools{}

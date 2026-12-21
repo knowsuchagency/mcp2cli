@@ -1,6 +1,6 @@
 [project]
 name = "mcp2cli"
-version = "4.1.0"
+version = "4.1.1"
 description = "Turn any MCP server, OpenAPI spec, or GraphQL endpoint into a CLI"
 readme = "README.md"
 license = "MIT"
@@ -11,8 +11,7 @@ requires-python = ">=3.10"
 dependencies = []
 
 [dependency-groups]
-# Only the reference implementation and test fixtures need the Python SDK.
-test = ["httpx", "mcp>=1.26,<3", "pyyaml", "pytest", "pytest-asyncio", "tiktoken"]
+test = ["pyyaml", "pytest"]
 
 [project.urls]
 Homepage = "https://github.com/knowsuchagency/mcp2cli"

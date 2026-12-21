@@ -1,439 +1,12 @@
-"""Tests for GraphQL support."""
+"""GraphQL command discovery, generated requests and response handling."""
 
-import argparse
 import json
 import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from conftest import CLI
-
-import mcp2cli
-
-# ---------------------------------------------------------------------------
-# Unit tests: type mapping
-# ---------------------------------------------------------------------------
-
-
-class TestGraphQLTypeMapping:
-    def _types(self):
-        return {
-            "String": {"kind": "SCALAR", "name": "String"},
-            "Int": {"kind": "SCALAR", "name": "Int"},
-            "Status": {
-                "kind": "ENUM",
-                "name": "Status",
-                "enumValues": [
-                    {"name": "ACTIVE"},
-                    {"name": "INACTIVE"},
-                    {"name": "BANNED"},
-                ],
-            },
-        }
-
-    def test_string(self):
-        ref = {"kind": "SCALAR", "name": "String", "ofType": None}
-        py, req, choices = mcp2cli.graphql_type_to_python(ref, self._types())
-        assert py is str
-        assert req is False
-        assert choices is None
-
-    def test_int(self):
-        ref = {"kind": "SCALAR", "name": "Int", "ofType": None}
-        py, req, choices = mcp2cli.graphql_type_to_python(ref, self._types())
-        assert py is int
-        assert req is False
-
-    def test_float(self):
-        ref = {"kind": "SCALAR", "name": "Float", "ofType": None}
-        py, req, choices = mcp2cli.graphql_type_to_python(ref, self._types())
-        assert py is float
-
-    def test_boolean(self):
-        ref = {"kind": "SCALAR", "name": "Boolean", "ofType": None}
-        py, req, choices = mcp2cli.graphql_type_to_python(ref, self._types())
-        assert py is None  # store_true
-
-    def test_id(self):
-        ref = {"kind": "SCALAR", "name": "ID", "ofType": None}
-        py, req, choices = mcp2cli.graphql_type_to_python(ref, self._types())
-        assert py is str
-
-    def test_non_null_string(self):
-        ref = {
-            "kind": "NON_NULL",
-            "name": None,
-            "ofType": {"kind": "SCALAR", "name": "String", "ofType": None},
-        }
-        py, req, choices = mcp2cli.graphql_type_to_python(ref, self._types())
-        assert py is str
-        assert req is True
-
-    def test_enum(self):
-        ref = {"kind": "ENUM", "name": "Status", "ofType": None}
-        py, req, choices = mcp2cli.graphql_type_to_python(ref, self._types())
-        assert py is str
-        assert choices == ["ACTIVE", "INACTIVE", "BANNED"]
-
-    def test_list(self):
-        ref = {
-            "kind": "LIST",
-            "name": None,
-            "ofType": {"kind": "SCALAR", "name": "Int", "ofType": None},
-        }
-        py, req, choices = mcp2cli.graphql_type_to_python(ref, self._types())
-        assert py is str  # list → str (JSON/comma)
-        assert req is False
-
-    def test_non_null_list(self):
-        ref = {
-            "kind": "NON_NULL",
-            "name": None,
-            "ofType": {
-                "kind": "LIST",
-                "name": None,
-                "ofType": {
-                    "kind": "NON_NULL",
-                    "name": None,
-                    "ofType": {"kind": "SCALAR", "name": "String", "ofType": None},
-                },
-            },
-        }
-        py, req, choices = mcp2cli.graphql_type_to_python(ref, self._types())
-        assert py is str
-        assert req is True
-
-    def test_input_object(self):
-        ref = {"kind": "INPUT_OBJECT", "name": "UserInput", "ofType": None}
-        py, req, choices = mcp2cli.graphql_type_to_python(ref, self._types())
-        assert py is str
-
-
-# ---------------------------------------------------------------------------
-# Unit tests: type string reconstruction
-# ---------------------------------------------------------------------------
-
-
-class TestGraphQLTypeString:
-    def test_simple_string(self):
-        ref = {"kind": "SCALAR", "name": "String", "ofType": None}
-        assert mcp2cli._graphql_type_string(ref) == "String"
-
-    def test_non_null(self):
-        ref = {
-            "kind": "NON_NULL",
-            "name": None,
-            "ofType": {"kind": "SCALAR", "name": "String", "ofType": None},
-        }
-        assert mcp2cli._graphql_type_string(ref) == "String!"
-
-    def test_list_int(self):
-        ref = {
-            "kind": "LIST",
-            "name": None,
-            "ofType": {"kind": "SCALAR", "name": "Int", "ofType": None},
-        }
-        assert mcp2cli._graphql_type_string(ref) == "[Int]"
-
-    def test_non_null_list_non_null_string(self):
-        ref = {
-            "kind": "NON_NULL",
-            "name": None,
-            "ofType": {
-                "kind": "LIST",
-                "name": None,
-                "ofType": {
-                    "kind": "NON_NULL",
-                    "name": None,
-                    "ofType": {"kind": "SCALAR", "name": "String", "ofType": None},
-                },
-            },
-        }
-        assert mcp2cli._graphql_type_string(ref) == "[String!]!"
-
-
-# ---------------------------------------------------------------------------
-# Unit tests: selection set builder
-# ---------------------------------------------------------------------------
-
-
-class TestBuildSelectionSet:
-    def _types_by_name(self):
-        return {
-            "User": {
-                "kind": "OBJECT",
-                "name": "User",
-                "fields": [
-                    {"name": "id", "type": {"kind": "SCALAR", "name": "ID", "ofType": None}},
-                    {"name": "name", "type": {"kind": "SCALAR", "name": "String", "ofType": None}},
-                    {"name": "email", "type": {"kind": "SCALAR", "name": "String", "ofType": None}},
-                    {"name": "status", "type": {"kind": "ENUM", "name": "Status", "ofType": None}},
-                    {"name": "address", "type": {"kind": "OBJECT", "name": "Address", "ofType": None}},
-                ],
-            },
-            "Address": {
-                "kind": "OBJECT",
-                "name": "Address",
-                "fields": [
-                    {"name": "city", "type": {"kind": "SCALAR", "name": "String", "ofType": None}},
-                    {"name": "country", "type": {"kind": "SCALAR", "name": "String", "ofType": None}},
-                ],
-            },
-            "Status": {
-                "kind": "ENUM",
-                "name": "Status",
-                "enumValues": [{"name": "ACTIVE"}],
-            },
-        }
-
-    def test_scalar_returns_empty(self):
-        ref = {"kind": "SCALAR", "name": "Boolean", "ofType": None}
-        assert mcp2cli._build_selection_set(ref, self._types_by_name()) == ""
-
-    def test_object_depth_2(self):
-        ref = {"kind": "OBJECT", "name": "User", "ofType": None}
-        result = mcp2cli._build_selection_set(ref, self._types_by_name(), depth=2)
-        assert "id" in result
-        assert "name" in result
-        assert "address" in result
-        assert "city" in result  # nested
-
-    def test_object_depth_1(self):
-        ref = {"kind": "OBJECT", "name": "User", "ofType": None}
-        result = mcp2cli._build_selection_set(ref, self._types_by_name(), depth=1)
-        assert "id" in result
-        assert "city" not in result  # no nested at depth 1
-
-    def test_list_wrapper(self):
-        ref = {
-            "kind": "NON_NULL",
-            "name": None,
-            "ofType": {
-                "kind": "LIST",
-                "name": None,
-                "ofType": {"kind": "OBJECT", "name": "User", "ofType": None},
-            },
-        }
-        result = mcp2cli._build_selection_set(ref, self._types_by_name())
-        assert "id" in result
-
-    def test_circular_ref(self):
-        types = {
-            "Node": {
-                "kind": "OBJECT",
-                "name": "Node",
-                "fields": [
-                    {"name": "id", "type": {"kind": "SCALAR", "name": "ID", "ofType": None}},
-                    {"name": "parent", "type": {"kind": "OBJECT", "name": "Node", "ofType": None}},
-                ],
-            },
-        }
-        ref = {"kind": "OBJECT", "name": "Node", "ofType": None}
-        result = mcp2cli._build_selection_set(ref, types, depth=3)
-        assert "id" in result
-        # Should not infinitely recurse
-
-
-# ---------------------------------------------------------------------------
-# Unit tests: command extraction
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Composite return types that yield no automatic selection
-# ---------------------------------------------------------------------------
-
-
-def _named(kind, name):
-    return {"kind": kind, "name": name, "ofType": None}
-
-
-_COMPOSITE_SCHEMA = {
-    "queryType": {"name": "Query"},
-    "mutationType": None,
-    "types": [
-        {
-            "kind": "OBJECT",
-            "name": "Query",
-            "fields": [
-                {"name": "search", "args": [],
-                 "type": {"kind": "LIST", "name": None,
-                          "ofType": _named("UNION", "SearchResult")}},
-                {"name": "viewer", "args": [], "type": _named("OBJECT", "Viewer")},
-                {"name": "count", "args": [], "type": _named("SCALAR", "Int")},
-            ],
-        },
-        {"kind": "UNION", "name": "SearchResult", "fields": None},
-        # Every field is an object nested past the default depth.
-        {"kind": "OBJECT", "name": "Viewer",
-         "fields": [{"name": "org", "args": [], "type": _named("OBJECT", "Org")}]},
-        {"kind": "OBJECT", "name": "Org",
-         "fields": [{"name": "owner", "args": [], "type": _named("OBJECT", "Viewer")}]},
-        {"kind": "SCALAR", "name": "Int"},
-    ],
-}
-
-
-class TestCompositeSelectionFallback:
-    def _document(self, name):
-        cmds = {c.name: c for c in mcp2cli.extract_graphql_commands(_COMPOSITE_SCHEMA)}
-        document, _, _ = mcp2cli._build_graphql_document(
-            cmds[name], argparse.Namespace(), _COMPOSITE_SCHEMA
-        )
-        return document
-
-    def test_union_return_selects_typename(self):
-        assert self._document("search") == "query { search { __typename } }"
-
-    def test_object_with_only_deep_object_fields_selects_typename(self):
-        assert self._document("viewer") == "query { viewer { __typename } }"
-
-    def test_scalar_return_has_no_selection(self):
-        assert "count {" not in self._document("count")
-
-
-# ---------------------------------------------------------------------------
-# Fields that cannot be selected without arguments
-# ---------------------------------------------------------------------------
-
-
-def _non_null(type_ref):
-    return {"kind": "NON_NULL", "name": None, "ofType": type_ref}
-
-
-def _arg(name, type_ref, default=None):
-    return {"name": name, "type": type_ref, "defaultValue": default}
-
-
-def _field(name, type_ref, *args):
-    return {"name": name, "args": list(args), "type": type_ref}
-
-
-_STRING = _named("SCALAR", "String")
-_INT = _named("SCALAR", "Int")
-
-_REQUIRED_ARGS_SCHEMA = {
-    "queryType": {"name": "Query"},
-    "mutationType": None,
-    "types": [
-        {
-            "kind": "OBJECT",
-            "name": "Query",
-            "fields": [
-                _field("repository", _named("OBJECT", "Repository"),
-                       _arg("name", _non_null(_STRING))),
-                _field("lookup", _named("OBJECT", "Lookup")),
-            ],
-        },
-        {
-            "kind": "OBJECT",
-            "name": "Repository",
-            "fields": [
-                _field("id", _non_null(_named("SCALAR", "ID"))),
-                # Scalar and object fields whose argument has to be supplied.
-                _field("shortDescription", _STRING, _arg("limit", _non_null(_INT))),
-                _field("issue", _named("OBJECT", "Issue"),
-                       _arg("number", _non_null(_INT))),
-                _field("pinned", {"kind": "LIST", "name": None,
-                                  "ofType": _named("OBJECT", "Issue")},
-                       _arg("ids", _non_null({"kind": "LIST", "name": None,
-                                              "ofType": _STRING}))),
-                # Optional, or required with a default: selectable as they are.
-                _field("avatarUrl", _STRING, _arg("size", _INT)),
-                _field("summary", _STRING, _arg("limit", _non_null(_INT), "200")),
-                _field("issues", {"kind": "LIST", "name": None,
-                                  "ofType": _named("OBJECT", "Issue")},
-                       _arg("first", _INT)),
-                _field("owner", _named("OBJECT", "User")),
-            ],
-        },
-        {
-            "kind": "OBJECT",
-            "name": "Issue",
-            "fields": [_field("title", _STRING)],
-        },
-        {
-            "kind": "OBJECT",
-            "name": "User",
-            "fields": [
-                _field("login", _STRING),
-                _field("isFollowing", _named("SCALAR", "Boolean"),
-                       _arg("login", _non_null(_STRING))),
-            ],
-        },
-        {
-            "kind": "OBJECT",
-            "name": "Lookup",
-            "fields": [_field("byId", _STRING, _arg("id", _non_null(_STRING)))],
-        },
-    ],
-}
-
-
-class TestSelectionSkipsFieldsWithRequiredArgs:
-    def _document(self, command, **values):
-        cmds = {c.name: c for c in mcp2cli.extract_graphql_commands(_REQUIRED_ARGS_SCHEMA)}
-        document, _, _ = mcp2cli._build_graphql_document(
-            cmds[command], argparse.Namespace(**values), _REQUIRED_ARGS_SCHEMA
-        )
-        return document
-
-    def test_fields_with_required_args_are_left_out(self):
-        # shortDescription, issue and pinned would be rejected by the server
-        # ("argument ... is required"), failing the whole query.
-        assert self._document("repository", name="mcp2cli") == (
-            "query($name: String!) { repository(name: $name) "
-            "{ id avatarUrl summary issues { title } owner { login } } }"
-        )
-
-    def test_object_left_with_no_fields_selects_typename(self):
-        assert self._document("lookup") == "query { lookup { __typename } }"
-
-
-class TestExtractGraphQLCommands:
-    def test_extract_commands(self, graphql_schema):
-        commands = mcp2cli.extract_graphql_commands(graphql_schema)
-        names = [c.name for c in commands]
-        assert "users" in names
-        assert "user" in names
-        assert "create-user" in names
-        assert "delete-user" in names
-
-    def test_query_params(self, graphql_schema):
-        commands = mcp2cli.extract_graphql_commands(graphql_schema)
-        user_cmd = next(c for c in commands if c.name == "user")
-        assert len(user_cmd.params) == 1
-        assert user_cmd.params[0].original_name == "id"
-        assert user_cmd.params[0].required is True
-
-    def test_mutation_params(self, graphql_schema):
-        commands = mcp2cli.extract_graphql_commands(graphql_schema)
-        create_cmd = next(c for c in commands if c.name == "create-user")
-        param_names = {p.original_name for p in create_cmd.params}
-        assert "name" in param_names
-        assert "email" in param_names
-        assert "age" in param_names
-        name_param = next(p for p in create_cmd.params if p.original_name == "name")
-        assert name_param.required is True
-        age_param = next(p for p in create_cmd.params if p.original_name == "age")
-        assert age_param.required is False
-
-    def test_operation_types(self, graphql_schema):
-        commands = mcp2cli.extract_graphql_commands(graphql_schema)
-        users_cmd = next(c for c in commands if c.name == "users")
-        assert users_cmd.graphql_operation_type == "query"
-        create_cmd = next(c for c in commands if c.name == "create-user")
-        assert create_cmd.graphql_operation_type == "mutation"
-
-    def test_list_arg_param(self, graphql_schema):
-        commands = mcp2cli.extract_graphql_commands(graphql_schema)
-        cmd = next(c for c in commands if c.name == "users-by-ids")
-        ids_param = next(p for p in cmd.params if p.original_name == "ids")
-        assert ids_param.schema.get("type") == "array"
-
-
-# ---------------------------------------------------------------------------
-# Integration tests (subprocess)
-# ---------------------------------------------------------------------------
 
 
 def _run(args, input_data=None, env=None):
@@ -448,6 +21,61 @@ def _run(args, input_data=None, env=None):
         env=env,
     )
     return result
+
+
+@pytest.fixture
+def graphql_endpoint():
+    """Serve custom introspection and capture operations separately from discovery."""
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if "__schema" in payload["query"]:
+                result = {"data": {"__schema": schema}}
+            else:
+                requests.append(payload)
+                result = response
+            body = json.dumps(result).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    def run(introspection, *args, reply=None):
+        nonlocal schema, response
+        schema = introspection
+        response = reply if reply is not None else {"data": {}}
+        requests.clear()
+        return _run(["--graphql", url, *args])
+
+    schema = response = None
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        url = f"http://127.0.0.1:{server.server_port}/graphql"
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            yield run, requests
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+@pytest.fixture
+def operation(graphql_endpoint):
+    run, requests = graphql_endpoint
+
+    def capture(schema, *args):
+        result = run(schema, *args)
+        assert result.returncode == 0, result.stderr
+        payload, = requests
+        return payload
+
+    return capture
 
 
 class TestGraphQLIntegration:
@@ -564,6 +192,231 @@ class TestGraphQLIntegration:
         assert isinstance(data, list)
 
 
+def test_operation_metadata(graphql_server):
+    result = _run(["--graphql", graphql_server, "--list", "--json"])
+    assert result.returncode == 0, result.stderr
+    commands = {c["name"]: c for c in json.loads(result.stdout)}
+    assert commands["users"]["operationType"] == "query"
+    assert commands["create-user"]["operationType"] == "mutation"
+    assert commands["delete-user"]["operationType"] == "mutation"
+    user, = commands["user"]["parameters"]
+    assert user["name"] == "id" and user["required"]
+    create = {p["name"]: p for p in commands["create-user"]["parameters"]}
+    assert "email" in create
+    assert create["name"]["required"]
+    assert not create["age"]["required"]
+    ids, = commands["users-by-ids"]["parameters"]
+    assert ids["name"] == "ids" and "JSON array" in ids["description"]
+
+
+def _named(kind, name):
+    return {"kind": kind, "name": name, "ofType": None}
+
+
+def _non_null(type_ref):
+    return {"kind": "NON_NULL", "name": None, "ofType": type_ref}
+
+
+def _arg(name, type_ref, default=None):
+    return {"name": name, "type": type_ref, "defaultValue": default}
+
+
+def _field(name, type_ref, *args):
+    return {"name": name, "args": list(args), "type": type_ref}
+
+
+_STRING = _named("SCALAR", "String")
+_INT = _named("SCALAR", "Int")
+
+def _list_of(ref):
+    return {"kind": "LIST", "name": None, "ofType": ref}
+
+
+_FLAG_SCHEMA = {
+    "queryType": {"name": "Query"},
+    "types": [
+        {"name": "Query", "fields": [
+            _field("find", _STRING,
+                   _arg("name", _non_null(_STRING)),
+                   _arg("payload", _STRING),
+                   _arg("id", _named("SCALAR", "ID")),
+                   _arg("limit", _INT),
+                   _arg("score", _named("SCALAR", "Float")),
+                   _arg("active", _named("SCALAR", "Boolean")),
+                   _arg("status", _named("ENUM", "Status")),
+                   _arg("counts", _list_of(_INT)),
+                   _arg("tags", _non_null(_list_of(_non_null(_STRING)))),
+                   _arg("filter", _named("INPUT_OBJECT", "UserInput"))),
+        ]},
+        {"name": "Status", "enumValues": [
+            {"name": "ACTIVE"}, {"name": "INACTIVE"}, {"name": "BANNED"},
+        ]},
+    ],
+}
+
+
+def test_flag_metadata(graphql_endpoint):
+    run, requests = graphql_endpoint
+    result = run(_FLAG_SCHEMA, "--list", "--json")
+    assert result.returncode == 0, result.stderr
+    command, = json.loads(result.stdout)
+    params = {p["name"]: p for p in command["parameters"]}
+    assert {name for name, p in params.items() if p["required"]} == {"name", "tags"}
+    assert params["status"]["choices"] == ["ACTIVE", "INACTIVE", "BANNED"]
+    assert not params["payload"].get("choices")
+    assert requests == []
+
+
+def test_typed_variables_and_declarations(operation):
+    payload = operation(
+        _FLAG_SCHEMA, "find", "--name", "Alice", "--payload", "hello", "--id", "001",
+        "--limit", "3", "--score", "1.5", "--active", "--status", "ACTIVE",
+        "--counts", "1,2", "--tags", '["1", "2"]', "--filter", '{"age": 35}',
+    )
+    assert payload["variables"] == {
+        "name": "Alice", "payload": "hello", "id": "001", "limit": 3, "score": 1.5,
+        "active": True, "status": "ACTIVE", "counts": [1, 2], "tags": ["1", "2"],
+        "filter": {"age": 35},
+    }
+    assert payload["variables"]["active"] is True
+    assert " ".join(payload["query"].split()) == (
+        "query($name: String!, $payload: String, $id: ID, $limit: Int, $score: Float, "
+        "$active: Boolean, $status: Status, $counts: [Int], $tags: [String!]!, "
+        "$filter: UserInput) { find(name: $name, payload: $payload, id: $id, "
+        "limit: $limit, score: $score, active: $active, status: $status, counts: $counts, "
+        "tags: $tags, filter: $filter) }"
+    )
+
+
+@pytest.mark.parametrize("text", ['{"a": 1}', "[1, 2]", ' {"a": 1}'])
+def test_string_and_id_preserve_json_text(operation, text):
+    payload = operation(_FLAG_SCHEMA, "find", "--name", "A", "--tags", "[]",
+                        "--payload", text, "--id", text)
+    assert payload["variables"] == {"name": "A", "tags": [], "payload": text, "id": text}
+
+
+_COMPOSITE_SCHEMA = {
+    "queryType": {"name": "Query"},
+    "mutationType": None,
+    "types": [
+        {
+            "kind": "OBJECT",
+            "name": "Query",
+            "fields": [
+                {"name": "search", "args": [],
+                 "type": {"kind": "LIST", "name": None,
+                          "ofType": _named("UNION", "SearchResult")}},
+                {"name": "viewer", "args": [], "type": _named("OBJECT", "Viewer")},
+                {"name": "count", "args": [], "type": _named("SCALAR", "Int")},
+            ],
+        },
+        {"kind": "UNION", "name": "SearchResult", "fields": None},
+        # Every field is an object nested past the default depth.
+        {"kind": "OBJECT", "name": "Viewer",
+         "fields": [{"name": "org", "args": [], "type": _named("OBJECT", "Org")}]},
+        {"kind": "OBJECT", "name": "Org",
+         "fields": [{"name": "owner", "args": [], "type": _named("OBJECT", "Viewer")}]},
+        {"kind": "SCALAR", "name": "Int"},
+    ],
+}
+
+
+@pytest.mark.parametrize("command, document", [
+    ("search", "query { search { __typename } }"),
+    ("viewer", "query { viewer { __typename } }"),
+    ("count", "query { count }"),
+])
+def test_selection_fallback(operation, command, document):
+    payload = operation(_COMPOSITE_SCHEMA, command)
+    assert " ".join(payload["query"].split()) == document
+
+
+_REQUIRED_ARGS_SCHEMA = {
+    "queryType": {"name": "Query"},
+    "mutationType": None,
+    "types": [
+        {
+            "kind": "OBJECT",
+            "name": "Query",
+            "fields": [
+                _field("repository", _named("OBJECT", "Repository"),
+                       _arg("name", _non_null(_STRING))),
+                _field("lookup", _named("OBJECT", "Lookup")),
+            ],
+        },
+        {
+            "kind": "OBJECT",
+            "name": "Repository",
+            "fields": [
+                _field("id", _non_null(_named("SCALAR", "ID"))),
+                # Scalar and object fields whose argument has to be supplied.
+                _field("shortDescription", _STRING, _arg("limit", _non_null(_INT))),
+                _field("issue", _named("OBJECT", "Issue"),
+                       _arg("number", _non_null(_INT))),
+                _field("pinned", {"kind": "LIST", "name": None,
+                                  "ofType": _named("OBJECT", "Issue")},
+                       _arg("ids", _non_null({"kind": "LIST", "name": None,
+                                              "ofType": _STRING}))),
+                # Optional, or required with a default: selectable as they are.
+                _field("avatarUrl", _STRING, _arg("size", _INT)),
+                _field("summary", _STRING, _arg("limit", _non_null(_INT), "200")),
+                _field("issues", {"kind": "LIST", "name": None,
+                                  "ofType": _named("OBJECT", "Issue")},
+                       _arg("first", _INT)),
+                _field("owner", _named("OBJECT", "User")),
+            ],
+        },
+        {
+            "kind": "OBJECT",
+            "name": "Issue",
+            "fields": [_field("title", _STRING)],
+        },
+        {
+            "kind": "OBJECT",
+            "name": "User",
+            "fields": [
+                _field("login", _STRING),
+                _field("isFollowing", _named("SCALAR", "Boolean"),
+                       _arg("login", _non_null(_STRING))),
+            ],
+        },
+        {
+            "kind": "OBJECT",
+            "name": "Lookup",
+            "fields": [_field("byId", _STRING, _arg("id", _non_null(_STRING)))],
+        },
+    ],
+}
+
+
+def test_selection_skips_fields_requiring_arguments(operation):
+    payload = operation(_REQUIRED_ARGS_SCHEMA, "repository", "--name", "mcp2cli")
+    assert payload["query"] == (
+        "query($name: String!) { repository(name: $name) "
+        "{ id avatarUrl summary issues { title } owner { login } } }"
+    )
+    assert operation(_REQUIRED_ARGS_SCHEMA, "lookup")["query"] == (
+        "query { lookup { __typename } }"
+    )
+
+
+def test_wrapped_object_selection_limits_depth_and_recursion(operation):
+    node = _named("OBJECT", "Node")
+    schema = {
+        "queryType": {"name": "Query"},
+        "types": [
+            {"name": "Query", "fields": [_field("nodes", _non_null(_list_of(node)))]},
+            {"name": "Node", "fields": [
+                _field("id", _INT), _field("status", _named("ENUM", "Status")),
+                _field("parent", node), _field("address", _named("OBJECT", "Address")),
+            ]},
+            {"name": "Address", "fields": [_field("city", _STRING), _field("owner", node)]},
+        ],
+    }
+    assert operation(schema, "nodes")["query"] == "query { nodes { id status address { city } } }"
+    assert operation(schema, "--fields", "id", "nodes")["query"] == "query { nodes { id } }"
+
+
 def _name_collision_schema(query_fields=(), mutation_fields=()):
     """Minimal introspection schema with the given Query/Mutation field names."""
     def field(name):
@@ -592,207 +445,61 @@ def _name_collision_schema(query_fields=(), mutation_fields=()):
     }
 
 
-class TestGraphQLNameCollisions:
-    """Fields that kebab-case onto the same name must stay addressable."""
-
-    def test_three_way_kebab_collision_stays_unique(self):
-        schema = _name_collision_schema(
-            query_fields=["getUser", "get_user", "GetUser"]
-        )
-        names = [c.name for c in mcp2cli.extract_graphql_commands(schema)]
-        assert len(names) == len(set(names))
-        assert names == ["get-user", "query-get-user", "query-get-user-2"]
-
-    def test_three_way_collision_builds_a_parser(self):
-        # Duplicate subparser names raise argparse.ArgumentError, which took
-        # down every command rather than just the colliding ones.
-        schema = _name_collision_schema(
-            query_fields=["getUser", "get_user", "GetUser"]
-        )
-        cmds = mcp2cli.extract_graphql_commands(schema)
-        parser = mcp2cli.build_argparse(cmds, argparse.ArgumentParser(add_help=False))
-        for cmd in cmds:
-            assert parser.parse_args([cmd.name])._cmd is cmd
-
-    def test_alias_never_shadows_another_fields_natural_name(self):
-        schema = _name_collision_schema(
-            query_fields=["getUser", "get_user", "queryGetUser"]
-        )
-        cmds = mcp2cli.extract_graphql_commands(schema)
-        by_field = {c.graphql_field_name: c.name for c in cmds}
-        # queryGetUser owns `query-get-user`; the alias for get_user must
-        # not take it.
-        assert by_field["queryGetUser"] == "query-get-user"
-        assert by_field["getUser"] == "get-user"
-        assert len(set(by_field.values())) == 3
-
-    def test_query_mutation_overlap_still_prefixed_symmetrically(self):
-        schema = _name_collision_schema(
-            query_fields=["user"], mutation_fields=["user"]
-        )
-        cmds = mcp2cli.extract_graphql_commands(schema)
-        assert [c.name for c in cmds] == ["query-user", "mutation-user"]
-
-    def test_cross_type_kebab_collision_is_disambiguated(self):
-        schema = _name_collision_schema(
-            query_fields=["getUser"], mutation_fields=["get_user"]
-        )
-        names = [c.name for c in mcp2cli.extract_graphql_commands(schema)]
-        assert len(names) == len(set(names))
-        assert names == ["get-user", "mutation-get-user"]
-
-    def test_introspection_fields_still_skipped(self):
-        schema = _name_collision_schema(
-            query_fields=["__schema", "__type", "user"]
-        )
-        assert [c.name for c in mcp2cli.extract_graphql_commands(schema)] == ["user"]
-
-    def test_non_colliding_names_are_untouched(self):
-        schema = _name_collision_schema(
-            query_fields=["listUsers"], mutation_fields=["createUser"]
-        )
-        assert [c.name for c in mcp2cli.extract_graphql_commands(schema)] == [
-            "list-users",
-            "create-user",
-        ]
-
-    def test_numbered_alias_never_shadows_a_natural_name(self):
-        schema = _name_collision_schema(
-            query_fields=["getUser", "get_user", "queryGetUser", "query_get_user_2"]
-        )
-        cmds = mcp2cli.extract_graphql_commands(schema)
-        by_field = {c.graphql_field_name: c.name for c in cmds}
-        assert by_field["queryGetUser"] == "query-get-user"
-        assert by_field["query_get_user_2"] == "query-get-user-2"
-        assert by_field["get_user"] == "query-get-user-3"
-        assert len(set(by_field.values())) == 4
-
-    def test_aliased_command_still_queries_its_original_field(self):
-        # The CLI rename must not leak into the wire request: the aliased
-        # command has to select the field it was generated from.
-        schema = _name_collision_schema(query_fields=["getUser", "get_user"])
-        aliased = mcp2cli.extract_graphql_commands(schema)[1]
-        assert aliased.name == "query-get-user"
-
-        document, variables, field_name = mcp2cli._build_graphql_document(
-            aliased, argparse.Namespace(), schema
-        )
-        assert field_name == "get_user"
-        assert document.startswith("query {")
-        assert "get_user" in document
-        assert "query-get-user" not in document
-        assert variables == {}
-
-    def test_aliased_mutation_still_sends_a_mutation(self):
-        schema = _name_collision_schema(mutation_fields=["getUser", "get_user"])
-        aliased = mcp2cli.extract_graphql_commands(schema)[1]
-        assert aliased.name == "mutation-get-user"
-
-        document, _, field_name = mcp2cli._build_graphql_document(
-            aliased, argparse.Namespace(), schema
-        )
-        assert field_name == "get_user"
-        assert document.startswith("mutation {")
+@pytest.mark.parametrize("queries, mutations, aliases", [
+    (["getUser", "get_user", "GetUser"], [],
+     ["get-user", "query-get-user", "query-get-user-2"]),
+    (["getUser", "get_user", "queryGetUser"], [],
+     ["get-user", "query-get-user-2", "query-get-user"]),
+    (["getUser", "get_user", "queryGetUser", "query_get_user_2"], [],
+     ["get-user", "query-get-user-3", "query-get-user", "query-get-user-2"]),
+    (["user"], ["user"], ["query-user", "mutation-user"]),
+    (["getUser"], ["get_user"], ["get-user", "mutation-get-user"]),
+    ([], ["getUser", "get_user"], ["get-user", "mutation-get-user"]),
+    (["listUsers"], ["createUser"], ["list-users", "create-user"]),
+])
+def test_aliases_select_original_wire_fields(graphql_endpoint, queries, mutations, aliases):
+    run, requests = graphql_endpoint
+    schema = _name_collision_schema(["__schema", "__type", *queries], mutations)
+    result = run(schema, "--list", "--compact", "--json")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == aliases
+    for index, (alias, field) in enumerate(zip(aliases, queries + mutations, strict=True)):
+        kind = "query" if index < len(queries) else "mutation"
+        result = run(schema, "--json", alias, reply={"data": {field: "matched"}})
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == "matched"
+        payload, = requests
+        assert " ".join(payload["query"].split()) == f"{kind} {{ {field} }}"
+        assert payload["variables"] is None
 
 
-# ---------------------------------------------------------------------------
-# Error responses
-# ---------------------------------------------------------------------------
+def test_field_error_with_null_field_exits_nonzero(graphql_endpoint, graphql_schema):
+    run, _ = graphql_endpoint
+    result = run(graphql_schema, "user", "--id", "404", reply={
+        "data": {"user": None},
+        "errors": [{"message": "user not found", "path": ["user"]}],
+    })
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "GraphQL error: user not found" in result.stderr
 
 
-@pytest.fixture
-def canned_graphql():
-    """A GraphQL endpoint that answers every request with one fixed response."""
-    import threading
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-    response: dict = {}
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            body = json.dumps(response).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}/graphql", response
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+def test_partial_data_with_errors_is_still_printed(graphql_endpoint, graphql_schema):
+    run, _ = graphql_endpoint
+    response = {
+        "data": {"user": {"id": "1", "name": "Alice", "address": None}},
+        "errors": [{"message": "address unavailable", "path": ["user", "address"]}],
+    }
+    result = run(graphql_schema, "user", "--id", "1", reply=response)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == response
 
 
-class TestGraphQLErrors:
-    def _execute(self, url, graphql_schema):
-        commands = mcp2cli.extract_graphql_commands(graphql_schema)
-        cmd = next(c for c in commands if c.name == "user")
-        args = argparse.Namespace(id="404", stdin=False, req_json=None)
-        mcp2cli.execute_graphql(args, cmd, url, graphql_schema, [], False, False)
-
-    def test_field_error_with_null_field_exits_nonzero(
-        self, canned_graphql, graphql_schema, capsys
-    ):
-        url, response = canned_graphql
-        response.update(
-            {
-                "data": {"user": None},
-                "errors": [{"message": "user not found", "path": ["user"]}],
-            }
-        )
-        with pytest.raises(SystemExit) as exc:
-            self._execute(url, graphql_schema)
-        assert exc.value.code == 1
-        captured = capsys.readouterr()
-        assert captured.out == ""
-        assert "GraphQL error: user not found" in captured.err
-
-    def test_partial_data_with_errors_is_still_printed(
-        self, canned_graphql, graphql_schema, capsys
-    ):
-        url, response = canned_graphql
-        response.update(
-            {
-                "data": {"user": {"id": "1", "name": "Alice", "address": None}},
-                "errors": [{"message": "address unavailable", "path": ["user", "address"]}],
-            }
-        )
-        self._execute(url, graphql_schema)
-        out = json.loads(capsys.readouterr().out)
-        assert out["data"]["user"]["name"] == "Alice"
-        assert out["errors"][0]["message"] == "address unavailable"
-
-    @pytest.mark.parametrize("errors", [None, []])
-    def test_null_field_without_errors_is_not_a_failure(
-        self, canned_graphql, graphql_schema, capsys, errors
-    ):
-        # A null root field is a valid "not found" answer; only a non-empty
-        # errors list marks the call as failed.
-        url, response = canned_graphql
-        response.update({"data": {"user": None}, "errors": errors})
-        self._execute(url, graphql_schema)
-        captured = capsys.readouterr()
-        assert json.loads(captured.out) is None
-        assert captured.err == ""
-
-
-# ---------------------------------------------------------------------------
-# String/ID arguments keep JSON-looking text as a string
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("scalar", ["String", "ID"])
-@pytest.mark.parametrize("text", ['{"a": 1}', "[1, 2]", ' {"a": 1}'])
-def test_string_arg_with_json_text_is_not_coerced(scalar, text):
-    arg = {"name": "payload", "type": _named("SCALAR", scalar)}
-    param = mcp2cli._build_graphql_param(arg, {})
-    assert mcp2cli.coerce_value(text, param.schema) == text
+@pytest.mark.parametrize("errors", [None, []])
+def test_null_field_without_errors_is_not_a_failure(graphql_endpoint, graphql_schema, errors):
+    run, _ = graphql_endpoint
+    result = run(graphql_schema, "user", "--id", "404",
+                 reply={"data": {"user": None}, "errors": errors})
+    assert result.returncode == 0
+    assert json.loads(result.stdout) is None
+    assert result.stderr == ""

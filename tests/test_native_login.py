@@ -13,8 +13,6 @@ import pytest
 
 from conftest import CLI
 
-pytestmark = pytest.mark.skipif("MCP2CLI_BINARY" not in os.environ, reason="native CLI only")
-
 
 def cli(*args):
     return subprocess.run([*CLI, *args], input="", capture_output=True, text=True, timeout=10)

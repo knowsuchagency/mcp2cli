@@ -1,35 +1,66 @@
 """Path serialization must preserve values without changing the URL structure."""
 
-import argparse
+import json
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
-import httpx
 import pytest
+from conftest import CLI
 
-from mcp2cli import _collect_openapi_params, build_argparse, extract_openapi_commands
+
+@pytest.fixture(scope="module")
+def path_endpoint():
+    class Echo(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"path": self.path}).encode())
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Echo) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/api"
+        finally:
+            server.shutdown()
+            thread.join()
 
 
-def collect(value, schema, **serialization):
-    spec = {
-        "openapi": "3.0.4",
-        "paths": {
-            "/items/{color}/details": {
-                "parameters": [
-                    {
-                        "name": "color",
-                        "in": "path",
-                        "required": True,
-                        "schema": schema,
-                        **serialization,
-                    }
-                ],
-                "get": {"operationId": "getItem", "responses": {}},
-            },
-        },
-    }
-    commands = extract_openapi_commands(spec)
-    parser = build_argparse(commands, argparse.ArgumentParser(add_help=False))
-    args = parser.parse_args(["get-item", "--color", value])
-    return _collect_openapi_params(args._cmd, args)[0]
+@pytest.fixture
+def request_path(tmp_path, path_endpoint):
+    def run(path, parameters, *args):
+        spec = {
+            "openapi": "3.0.4",
+            "servers": [{"url": path_endpoint}],
+            "paths": {path: {"parameters": parameters, "get": {"operationId": "getItem"}}},
+        }
+        source = tmp_path / "spec.json"
+        source.write_text(json.dumps(spec))
+        result = subprocess.run(
+            [*CLI, "--spec", str(source), "--json", "get-item", *args],
+            capture_output=True, text=True, timeout=15,
+        )
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)["path"]
+
+    return run
+
+
+@pytest.fixture
+def collect(request_path):
+    def run(value, schema, **serialization):
+        parameters = [
+            {"name": "color", "in": "path", "required": True, "schema": schema, **serialization},
+            {"name": "limit", "in": "query", "schema": {"type": "integer"}},
+        ]
+        return request_path("/items/{color}/details", parameters, "--color", value, "--limit", "2")
+
+    return run
 
 
 @pytest.mark.parametrize(
@@ -47,14 +78,9 @@ def collect(value, schema, **serialization):
         ("..", "%2E%2E"),
     ],
 )
-def test_scalar_encoding(value, encoded):
+def test_scalar_encoding(collect, value, encoded):
     path = collect(value, {"type": "string"})
-    assert path == f"/items/{encoded}/details"
-    request = httpx.Request(
-        "GET", "https://example.test/api" + path, params={"limit": "2"}
-    )
-    assert request.url.raw_path == f"/api/items/{encoded}/details?limit=2".encode()
-    assert not request.url.fragment
+    assert path == f"/api/items/{encoded}/details?limit=2"
 
 
 @pytest.mark.parametrize(
@@ -68,7 +94,7 @@ def test_scalar_encoding(value, encoded):
         ("matrix", True, ";color=blue;color=black;color=brown", ";R=100;G=200;B=150"),
     ],
 )
-def test_openapi_style_examples(style, explode, array, object_value):
+def test_openapi_style_examples(collect, style, explode, array, object_value):
     serialization = {"style": style, "explode": explode}
     assert (
         collect(
@@ -76,11 +102,11 @@ def test_openapi_style_examples(style, explode, array, object_value):
             {"type": "array", "items": {"type": "string"}},
             **serialization,
         )
-        == f"/items/{array}/details"
+        == f"/api/items/{array}/details?limit=2"
     )
     assert (
         collect('{"R":100,"G":200,"B":150}', {"type": "object"}, **serialization)
-        == f"/items/{object_value}/details"
+        == f"/api/items/{object_value}/details?limit=2"
     )
 
 
@@ -93,16 +119,16 @@ def test_openapi_style_examples(style, explode, array, object_value):
     ],
 )
 @pytest.mark.parametrize("explode", [False, True])
-def test_primitive_style(style, prefix, explode):
+def test_primitive_style(collect, style, prefix, explode):
     assert (
         collect("a/b", {"type": "string"}, style=style, explode=explode)
-        == f"/items/{prefix}a%2Fb/details"
+        == f"/api/items/{prefix}a%2Fb/details?limit=2"
     )
 
 
-def test_default_simple_array_and_object():
-    assert collect('["a,b","c/d"]', {"type": "array"}) == "/items/a%2Cb,c%2Fd/details"
-    assert collect('{"a=b":"c;d"}', {"type": "object"}) == "/items/a%3Db,c%3Bd/details"
+def test_default_simple_array_and_object(collect):
+    assert collect('["a,b","c/d"]', {"type": "array"}) == "/api/items/a%2Cb,c%2Fd/details?limit=2"
+    assert collect('{"a=b":"c;d"}', {"type": "object"}) == "/api/items/a%3Db,c%3Bd/details?limit=2"
 
 
 @pytest.mark.parametrize("style", ["simple", "label", "matrix"])
@@ -117,9 +143,9 @@ def test_default_simple_array_and_object():
     ],
 )
 def test_undefined_collections_do_not_add_style_delimiters(
-    value, schema, style, explode
+    collect, value, schema, style, explode
 ):
-    assert collect(value, schema, style=style, explode=explode) == "/items//details"
+    assert collect(value, schema, style=style, explode=explode) == "/api/items//details?limit=2"
 
 
 @pytest.mark.parametrize(
@@ -130,12 +156,12 @@ def test_undefined_collections_do_not_add_style_delimiters(
         ("matrix", ";a%3Db=c%3Bd;x%2Fy=z%3Fq"),
     ],
 )
-def test_exploded_object_encodes_data_not_delimiters(style, expected):
+def test_exploded_object_encodes_data_not_delimiters(collect, style, expected):
     assert (
         collect(
             '{"a=b":"c;d","x/y":"z?q"}', {"type": "object"}, style=style, explode=True
         )
-        == f"/items/{expected}/details"
+        == f"/api/items/{expected}/details?limit=2"
     )
 
 
@@ -149,23 +175,16 @@ def test_exploded_object_encodes_data_not_delimiters(style, expected):
         ('["a?b#c", "100%"]', {"type": ["array", "null"]}, "a%3Fb%23c,100%25"),
     ],
 )
-def test_json_types(value, schema, expected):
-    assert collect(value, schema) == f"/items/{expected}/details"
+def test_json_types(collect, value, schema, expected):
+    assert collect(value, schema) == f"/api/items/{expected}/details?limit=2"
 
 
-def test_values_cannot_inject_a_second_placeholder():
-    from mcp2cli import CommandDef, ParamDef
-
-    cmd = CommandDef(
-        "get",
-        method="get",
-        path="/items/{first}/{second}",
-        params=[
-            ParamDef("first", "first", str, location="path", schema={"type": "string"}),
-            ParamDef(
-                "second", "second", str, location="path", schema={"type": "string"}
-            ),
-        ],
+def test_values_cannot_inject_a_second_placeholder(request_path):
+    parameters = [
+        {"name": name, "in": "path", "required": True, "schema": {"type": "string"}}
+        for name in ("first", "second")
+    ]
+    path = request_path(
+        "/items/{first}/{second}", parameters, "--first", "{second}", "--second", "real"
     )
-    args = argparse.Namespace(first="{second}", second="real", stdin=False)
-    assert _collect_openapi_params(cmd, args)[0] == "/items/%7Bsecond%7D/real"
+    assert path == "/api/items/%7Bsecond%7D/real"

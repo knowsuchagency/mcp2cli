@@ -30,7 +30,7 @@ func sessionBase(name string) (string, error) {
 
 func readSession(base string) (sessionMeta, error) {
 	var meta sessionMeta
-	f, err := os.Open(base + ".json")
+	f, err := openPrivate(base + ".json")
 	if err != nil {
 		return meta, err
 	}
@@ -132,7 +132,7 @@ func runSessions(o options) error {
 		// Windows may still hold the log handles for a few milliseconds
 		// between the daemon removing its metadata and exiting.
 		if ext == ".log" && err != nil && !os.IsNotExist(err) {
-			for deadline := time.Now().Add(time.Second); sessionLogBusy(err) && time.Now().Before(deadline); {
+			for deadline := time.Now().Add(time.Second); sharingViolation(err) && time.Now().Before(deadline); {
 				time.Sleep(25 * time.Millisecond)
 				err = os.Remove(path)
 			}

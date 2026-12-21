@@ -1,8 +1,7 @@
 """Minimal MCP server for testing — runs over stdio.
 
-Speaks the JSON-RPC wire protocol directly (see `_mcp_fixture`) so the same
-fixture works against any `mcp` SDK major. MCP's stdio transport is
-newline-delimited JSON in both directions.
+Uses the shared JSON-RPC handler in `_mcp_fixture` with newline-delimited
+JSON in both directions.
 """
 
 import json

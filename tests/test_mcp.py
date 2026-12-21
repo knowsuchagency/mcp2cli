@@ -1,34 +1,14 @@
 """Tests for MCP mode — stdio and HTTP transports."""
 
-import builtins
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
-import pytest
 from conftest import CLI
 
 MCP_SERVER = str(Path(__file__).parent / "mcp_test_server.py")
-
-
-def _mcp_error_api():
-    """Return (error factory, CONNECTION_CLOSED) for the installed MCP SDK."""
-    try:  # MCP SDK v2
-        from mcp.shared.exceptions import MCPError
-        from mcp_types import CONNECTION_CLOSED
-
-        return (lambda code, message: MCPError(code=code, message=message)), CONNECTION_CLOSED
-    except ImportError:  # MCP SDK v1
-        from mcp.shared.exceptions import McpError
-        from mcp.types import CONNECTION_CLOSED, ErrorData
-
-        return (
-            lambda code, message: McpError(ErrorData(code=code, message=message))
-        ), CONNECTION_CLOSED
-
-
-_make_mcp_error, _CONNECTION_CLOSED = _mcp_error_api()
 
 
 class TestMCPStdio:
@@ -300,26 +280,17 @@ class TestMCPStdio:
         data = json.loads(r.stdout)
         assert data["env"] == "production"
 
-    def test_tool_caching(self, tmp_path, monkeypatch):
-        """Run twice — second should use cached tool list."""
-        import mcp2cli
-
-        monkeypatch.setattr(mcp2cli, "CACHE_DIR", tmp_path / "cache")
-
-        # First run fetches and caches
+    def test_tool_caching(self):
+        """The second tool call should reuse discovery without rewriting it."""
         r1 = self._run("echo", "--message", "first")
-        assert r1.returncode == 0
-
-        # Cached tools file should exist
-        cache_files = (
-            list((tmp_path / "cache").glob("*_tools.json"))
-            if (tmp_path / "cache").exists()
-            else []
-        )
-        # Cache may or may not exist depending on subprocess isolation
-        # Just verify both runs succeed
+        assert r1.returncode == 0, r1.stderr
+        assert r1.stdout.strip() == "first"
+        cache, = Path(os.environ["MCP2CLI_CACHE_DIR"]).glob("*_tools.json")
+        before = cache.stat().st_mtime_ns
         r2 = self._run("echo", "--message", "second")
-        assert r2.returncode == 0
+        assert r2.returncode == 0, r2.stderr
+        assert r2.stdout.strip() == "second"
+        assert cache.stat().st_mtime_ns == before
 
     # --- Tool failures (isError) ---
 
@@ -421,55 +392,6 @@ class TestMCPStdio:
             "total": 3,
             "hasMore": True,
         }
-
-
-class TestAutoTransportFallback:
-    """`_streamable_then_sse`: SSE is only for a streamable handshake failure."""
-
-    @staticmethod
-    def _run(via_streamable, via_sse):
-        import anyio
-
-        import mcp2cli
-
-        async def main():
-            return await mcp2cli._streamable_then_sse(via_streamable, via_sse)
-
-        return anyio.run(main)
-
-    def test_handshake_failure_falls_back_to_sse(self):
-        async def streamable(on_connected):
-            raise ConnectionError("streamable handshake refused")
-
-        async def sse():
-            return "sse result"
-
-        assert self._run(streamable, sse) == "sse result"
-
-    def test_error_after_handshake_is_raised_without_sse(self):
-        sse_calls = []
-
-        async def streamable(on_connected):
-            on_connected()
-            raise ValueError("tool call failed")
-
-        async def sse():
-            sse_calls.append(1)
-            return "sse result"
-
-        with pytest.raises(ValueError, match="tool call failed"):
-            self._run(streamable, sse)
-        assert sse_calls == []
-
-    def test_streamable_result_skips_sse(self):
-        async def streamable(on_connected):
-            on_connected()
-            return "streamable result"
-
-        async def sse():
-            raise AssertionError("SSE must not run")
-
-        assert self._run(streamable, sse) == "streamable result"
 
 
 class TestMCPHTTP:
@@ -596,9 +518,8 @@ class TestSessions:
             timeout=30,
         )
         assert r.returncode == 0
-        assert name in r.stdout
-
         try:
+            assert name in r.stdout
             # List
             r = subprocess.run(
                 [*CLI, "--session-list"],
@@ -800,19 +721,13 @@ class TestSessions:
             assert r.returncode == 0
             assert "still fine" in r.stdout
         finally:
-            subprocess.run(
-                [*CLI, "--session-stop", name],
-                capture_output=True,
-                text=True, encoding="utf-8",
-                timeout=10,
-            )
+            subprocess.check_call([*CLI, "--session-stop", name], timeout=10)
+
 
 class TestConnectionErrors:
     """Transport failures must report one clean error line, not a traceback."""
 
     def _run(self, *args):
-        import os
-
         env = {key: value for key, value in os.environ.items() if key != "MCP2CLI_DEBUG"}
         return subprocess.run(
             [*CLI, *args],
@@ -862,22 +777,7 @@ class TestConnectionErrors:
         finally:
             server.shutdown()
 
-    def test_grouped_system_exit_preserves_code(self):
-        import anyio
-
-        from mcp2cli import _run_mcp_clean
-
-        async def exit_inside_task_group():
-            async with anyio.create_task_group():
-                raise SystemExit(3)
-
-        with pytest.raises(SystemExit) as caught:
-            _run_mcp_clean(exit_inside_task_group, "test")
-        assert caught.value.code == 3
-
     def test_debug_env_restores_traceback(self):
-        import os
-
         env = {**os.environ, "MCP2CLI_DEBUG": "1"}
         r = subprocess.run(
             [
@@ -893,86 +793,14 @@ class TestConnectionErrors:
         assert r.returncode != 0
         assert "Traceback" in r.stderr
 
-
-    def test_empty_end_of_stream_gets_disconnect_hint(self, capsys):
-        import anyio
-
-        from mcp2cli import _run_mcp_clean
-
-        async def end_of_stream():
-            raise anyio.EndOfStream()
-
-        with pytest.raises(SystemExit) as caught:
-            _run_mcp_clean(end_of_stream, "test")
-
-        assert caught.value.code == 1
-        err = capsys.readouterr().err
-        assert "cannot use MCP server at test" in err
-        assert "disconnected unexpectedly" in err
-
-    def test_broken_pipe_inside_nested_groups_gets_disconnect_hint(self, capsys):
-        from mcp2cli import _run_mcp_clean
-
-        if sys.version_info < (3, 11):
-            from exceptiongroup import BaseExceptionGroup
-        else:
-            BaseExceptionGroup = builtins.BaseExceptionGroup
-
-        async def broken_pipe():
-            raise BaseExceptionGroup(
-                "outer",
-                [BaseExceptionGroup("inner", [BrokenPipeError(32, "Broken pipe")])],
-            )
-
-        with pytest.raises(SystemExit):
-            _run_mcp_clean(broken_pipe, "test")
-
-        err = capsys.readouterr().err
-        assert "Broken pipe" in err
-        assert "disconnected unexpectedly" in err
-
-    def test_unrelated_failure_gets_no_disconnect_hint(self, capsys):
-        from mcp2cli import _run_mcp_clean
-
-        async def unrelated():
-            raise RuntimeError("no package metadata for endofstream disconnect")
-
-        with pytest.raises(SystemExit):
-            _run_mcp_clean(unrelated, "test")
-
-        err = capsys.readouterr().err
-        assert "no package metadata" in err
-        assert "disconnected unexpectedly" not in err
-
-    def test_sdk_connection_closed_error_gets_disconnect_hint(self, capsys):
-        from mcp2cli import _run_mcp_clean
-
-        error = _make_mcp_error(_CONNECTION_CLOSED, "Connection closed")
-
-        async def connection_closed():
-            raise error
-
-        with pytest.raises(SystemExit):
-            _run_mcp_clean(connection_closed, "test")
-
-        err = capsys.readouterr().err
-        assert "Connection closed" in err
-        assert "disconnected unexpectedly" in err
-
-    def test_other_sdk_error_gets_no_disconnect_hint(self, capsys):
-        from mcp2cli import _run_mcp_clean
-
-        error = _make_mcp_error(-32602, "Invalid params")
-
-        async def invalid_params():
-            raise error
-
-        with pytest.raises(SystemExit):
-            _run_mcp_clean(invalid_params, "test")
-
-        err = capsys.readouterr().err
-        assert "Invalid params" in err
-        assert "disconnected unexpectedly" not in err
+    def test_server_error_is_not_a_disconnect(self, mcp_test_server_cmd):
+        r = self._run(
+            "--mcp-stdio", mcp_test_server_cmd, "--read-resource",
+            "file:///test/endofstream-disconnect",
+        )
+        assert r.returncode == 1
+        assert "Resource not found: file:///test/endofstream-disconnect" in r.stderr
+        assert "disconnected unexpectedly" not in r.stderr
 
     def test_stdio_server_exiting_immediately_hints_at_disconnect(self):
         r = self._run(
@@ -981,16 +809,3 @@ class TestConnectionErrors:
         assert r.returncode != 0
         assert "Traceback" not in r.stderr
         assert "disconnected unexpectedly" in r.stderr
-
-    def test_disconnect_in_debug_mode_reraises_original(self, monkeypatch):
-        import anyio
-
-        from mcp2cli import _run_mcp_clean
-
-        monkeypatch.setenv("MCP2CLI_DEBUG", "1")
-
-        async def end_of_stream():
-            raise anyio.EndOfStream()
-
-        with pytest.raises(anyio.EndOfStream):
-            _run_mcp_clean(end_of_stream, "test")

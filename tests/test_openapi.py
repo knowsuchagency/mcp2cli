@@ -1,64 +1,49 @@
-"""Tests for OpenAPI mode — spec loading, argparse building, and execution against a local petstore."""
+"""OpenAPI spec loading, command discovery, and execution against local HTTP servers."""
 
-import argparse
 import json
 import subprocess
-import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
-import httpx
 import pytest
 from conftest import CLI
 
-from mcp2cli import (
-    CommandDef,
-    ParamDef,
-    _collect_openapi_params,
-    build_argparse,
-    execute_openapi,
-    extract_openapi_commands,
-    load_openapi_spec,
-)
+
+def _cli(spec, *args):
+    return subprocess.run(
+        [*CLI, "--spec", str(spec), *args],
+        capture_output=True, text=True, encoding="utf-8", timeout=15,
+    )
+
+
+def _source(tmp_path, spec):
+    source = tmp_path / "spec.json"
+    source.write_text(json.dumps(spec))
+    return source
+
+
+def _commands(source, *args):
+    result = _cli(source, "--list", "--json", *args)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
 
 
 class TestLoadSpec:
-    def test_load_json_file(self, petstore_spec_file):
-        spec = load_openapi_spec(petstore_spec_file, [], None, 3600, False)
-        assert "paths" in spec
-        assert "/pets" in spec["paths"]
-
-    def test_load_yaml_file(self, petstore_yaml_file):
-        spec = load_openapi_spec(petstore_yaml_file, [], None, 3600, False)
-        assert "paths" in spec
-        assert "/pets" in spec["paths"]
-
-    def test_load_from_url(self, petstore_server):
-        spec = load_openapi_spec(
-            f"{petstore_server}/openapi.json", [], None, 3600, False
-        )
-        assert "paths" in spec
-
-    def test_load_from_url_cached(self, petstore_server):
-        url = f"{petstore_server}/openapi.json"
-        spec1 = load_openapi_spec(url, [], None, 3600, False)
-        spec2 = load_openapi_spec(url, [], None, 3600, False)
-        assert spec1 == spec2
-
-    def test_load_from_url_refresh(self, petstore_server):
-        url = f"{petstore_server}/openapi.json"
-        load_openapi_spec(url, [], None, 3600, False)
-        spec = load_openapi_spec(url, [], None, 3600, True)
-        assert "paths" in spec
+    @pytest.mark.parametrize("fixture", ["petstore_spec_file", "petstore_yaml_file"])
+    def test_load_file(self, fixture, request):
+        commands = _commands(request.getfixturevalue(fixture))
+        assert ("list-pets", "GET", "/pets") in {
+            (cmd["name"], cmd["method"], cmd["path"]) for cmd in commands
+        }
 
     def test_ref_resolution_from_file(self, tmp_path, petstore_spec_with_refs):
-        p = tmp_path / "spec_refs.json"
-        p.write_text(json.dumps(petstore_spec_with_refs))
-        spec = load_openapi_spec(str(p), [], None, 3600, False)
-        params = spec["paths"]["/pets"]["get"]["parameters"]
-        assert params[0]["name"] == "limit"
+        [cmd] = _commands(_source(tmp_path, petstore_spec_with_refs))
+        [param] = cmd["parameters"]
+        assert param["name"] == "limit"
+        assert param["type"] == "int"
+        assert param["location"] == "query"
+        assert param["description"] == "Max items to return"
 
     @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
     @pytest.mark.parametrize("file_format", ["json", "yaml"])
@@ -66,7 +51,7 @@ class TestLoadSpec:
         expected = {
             "openapi": "3.0.0",
             "info": {"title": "测试 — café", "version": "1"},
-            "paths": {},
+            "paths": {"/unicode": {"get": {"summary": "测试 — café"}}},
         }
         if file_format == "json":
             raw = json.dumps(expected, ensure_ascii=False)
@@ -76,71 +61,31 @@ class TestLoadSpec:
             raw = yaml.safe_dump(expected, allow_unicode=True)
         p = tmp_path / f"unicode.{file_format}"
         p.write_text(raw, encoding=encoding)
-        assert load_openapi_spec(str(p), [], None, 3600, False) == expected
+        [cmd] = _commands(p)
+        assert cmd["description"] == "测试 — café"
 
-    def test_invalid_utf8_reports_clear_error(self, tmp_path, capsys):
+    def test_invalid_utf8_reports_clear_error(self, tmp_path):
         p = tmp_path / "invalid.json"
         p.write_bytes(b'{"paths": {}, "title": "\xff"}')
-        with pytest.raises(SystemExit) as excinfo:
-            load_openapi_spec(str(p), [], None, 3600, False)
-        assert excinfo.value.code == 1
-        assert "not valid UTF-8" in capsys.readouterr().err
+        result = _cli(p, "--list")
+        assert result.returncode == 1
+        assert "not valid UTF-8" in result.stderr
 
 
-class TestBuildArgparse:
-    def test_subcommands_created(self, petstore_spec):
-        cmds = extract_openapi_commands(petstore_spec)
-        import argparse
-
-        pre = argparse.ArgumentParser(add_help=False)
-        parser = build_argparse(cmds, pre)
-        # Should parse a known subcommand
-        args = parser.parse_args(["list-pets"])
-        assert hasattr(args, "_cmd")
-
-    def test_query_params(self, petstore_spec):
-        cmds = extract_openapi_commands(petstore_spec)
-        import argparse
-
-        pre = argparse.ArgumentParser(add_help=False)
-        parser = build_argparse(cmds, pre)
-        args = parser.parse_args(
-            ["list-pets", "--limit", "10", "--status", "available"]
-        )
-        assert args.limit == 10
-        assert args.status == "available"
-
-    def test_body_params(self, petstore_spec):
-        cmds = extract_openapi_commands(petstore_spec)
-        import argparse
-
-        pre = argparse.ArgumentParser(add_help=False)
-        parser = build_argparse(cmds, pre)
-        args = parser.parse_args(["create-pet", "--name", "Rex", "--tag", "dog"])
-        assert args.name == "Rex"
-        assert args.tag == "dog"
-
-    def test_percent_signs_in_help_text_are_escaped(self):
-        cmds = [
-            CommandDef(
-                name="list-schedule",
-                description="显示 80% 容量",
-                params=[
-                    ParamDef(
-                        name="workload",
-                        original_name="workload",
-                        python_type=int,
-                        description="超过 90% 时告警",
-                    ),
-                ],
-            ),
-        ]
-
-        pre = argparse.ArgumentParser(add_help=False)
-        parser = build_argparse(cmds, pre)
-
-        args = parser.parse_args(["list-schedule", "--workload", "90"])
-        assert args.workload == 90
+def test_percent_signs_in_help_text(tmp_path):
+    operation = {
+        "operationId": "listSchedule",
+        "summary": "显示 80% 容量",
+        "parameters": [{
+            "name": "workload", "in": "query", "schema": {"type": "integer"},
+            "description": "超过 90% 时告警",
+        }],
+    }
+    spec = {"openapi": "3.0.0", "paths": {"/schedule": {"get": operation}}}
+    result = _cli(_source(tmp_path, spec), "--base-url", "http://unused", "list-schedule", "--help")
+    assert result.returncode == 0, result.stderr
+    assert "显示 80% 容量" in result.stdout
+    assert "超过 90% 时告警" in result.stdout
 
 
 class TestExecuteOpenAPI:
@@ -402,170 +347,106 @@ def _multipart_no_binary_spec():
     }
 
 
-class TestMultipartExtraction:
-    def test_binary_field_gets_file_location(self):
-        cmds = extract_openapi_commands(_multipart_spec())
-        assert len(cmds) == 1
-        cmd = cmds[0]
-        assert cmd.content_type == "multipart/form-data"
-        file_param = next(p for p in cmd.params if p.original_name == "file")
-        assert file_param.location == "file"
-        assert file_param.python_type is str
-        assert "(file path)" in file_param.description
+@pytest.fixture(scope="module")
+def echo_server():
+    class Echo(BaseHTTPRequestHandler):
+        def _echo(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            payload = json.dumps({
+                "type": self.headers.get("Content-Type"), "body": body.decode("latin-1"),
+                "path": self.path, "method": self.command, "trace": self.headers.get("X-Trace"),
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
 
-    def test_non_binary_field_stays_body(self):
-        cmds = extract_openapi_commands(_multipart_spec())
-        cmd = cmds[0]
-        caption_param = next(p for p in cmd.params if p.original_name == "caption")
-        assert caption_param.location == "body"
+        do_GET = do_POST = do_DELETE = do_PUT = do_PATCH = _echo
 
-    def test_multipart_preferred_over_json_when_binary(self):
-        cmds = extract_openapi_commands(_multipart_spec(include_json=True))
-        cmd = cmds[0]
-        assert cmd.content_type == "multipart/form-data"
-        # Should have file + caption from multipart, not url from JSON
-        names = {p.original_name for p in cmd.params}
-        assert "file" in names
-        assert "caption" in names
-        assert "url" not in names
+        def log_message(self, *args):
+            pass
 
-    def test_json_preferred_when_no_binary(self):
-        """When both JSON and multipart exist but multipart has no binary fields, prefer JSON."""
-        spec = {
-            "openapi": "3.0.0",
-            "info": {"title": "test", "version": "1"},
-            "paths": {
-                "/data": {
-                    "post": {
-                        "operationId": "postData",
-                        "requestBody": {
-                            "content": {
-                                "application/json": {
-                                    "schema": {
-                                        "type": "object",
-                                        "properties": {
-                                            "value": {"type": "string"},
-                                        },
-                                    }
-                                },
-                                "multipart/form-data": {
-                                    "schema": {
-                                        "type": "object",
-                                        "properties": {
-                                            "value": {"type": "string"},
-                                        },
-                                    }
-                                },
-                            }
-                        },
-                    }
-                }
-            },
-        }
-        cmds = extract_openapi_commands(spec)
-        cmd = cmds[0]
-        assert cmd.content_type is None  # JSON chosen
-
-    def test_multipart_no_binary_fallback(self):
-        """When only multipart exists with no binary fields, use it as form-data."""
-        cmds = extract_openapi_commands(_multipart_no_binary_spec())
-        cmd = cmds[0]
-        assert cmd.content_type == "multipart/form-data"
-        assert all(p.location == "body" for p in cmd.params)
-
-    def test_argparse_file_param(self):
-        cmds = extract_openapi_commands(_multipart_spec())
-        pre = argparse.ArgumentParser(add_help=False)
-        parser = build_argparse(cmds, pre)
-        args = parser.parse_args(["upload-image", "--file", "/tmp/test.png", "--caption", "hello"])
-        assert args.file == "/tmp/test.png"
-        assert args.caption == "hello"
+    with HTTPServer(("127.0.0.1", 0), Echo) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
 
 
-class TestCollectMultipartParams:
-    def test_file_params_returned_separately(self, tmp_path):
-        # Create a real temp file
-        test_file = tmp_path / "photo.png"
-        test_file.write_bytes(b"\x89PNG\r\n")
+@pytest.fixture
+def send(tmp_path, echo_server):
+    def run(spec, *args):
+        result = _cli(_source(tmp_path, spec), "--base-url", echo_server, "--json", *args)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
 
-        cmd = CommandDef(
-            name="upload",
-            method="post",
-            path="/upload",
-            has_body=True,
-            content_type="multipart/form-data",
-            params=[
-                ParamDef(name="file", original_name="file", python_type=str, location="file"),
-                ParamDef(name="caption", original_name="caption", python_type=str, location="body"),
-            ],
-        )
-        args = argparse.Namespace(file=str(test_file), caption="my photo", stdin=False)
-        path, query, headers, body, files = _collect_openapi_params(cmd, args)
-
-        assert body == {"caption": "my photo"}
-        assert files is not None
-        assert "file" in files
-        name, fh, mime = files["file"]
-        assert name == "photo.png"
-        assert mime == "image/png"
-        fh.close()
-
-    def test_file_not_found_exits(self):
-        cmd = CommandDef(
-            name="upload",
-            method="post",
-            path="/upload",
-            has_body=True,
-            content_type="multipart/form-data",
-            params=[
-                ParamDef(name="file", original_name="file", python_type=str, location="file"),
-            ],
-        )
-        args = argparse.Namespace(file="/nonexistent/file.png", stdin=False)
-        with pytest.raises(SystemExit):
-            _collect_openapi_params(cmd, args)
-
-    def test_no_files_when_param_not_provided(self):
-        cmd = CommandDef(
-            name="upload",
-            method="post",
-            path="/upload",
-            has_body=True,
-            content_type="multipart/form-data",
-            params=[
-                ParamDef(name="file", original_name="file", python_type=str, location="file"),
-                ParamDef(name="caption", original_name="caption", python_type=str, location="body"),
-            ],
-        )
-        args = argparse.Namespace(file=None, caption="hello", stdin=False)
-        _, _, _, body, files = _collect_openapi_params(cmd, args)
-        assert files is None
-        assert body == {"caption": "hello"}
+    return run
 
 
-def test_multipart_without_optional_file():
+@pytest.mark.parametrize("include_json", [True, False])
+def test_binary_upload_prefers_multipart(tmp_path, send, include_json):
+    spec = _multipart_spec(include_json=include_json)
+    [cmd] = _commands(_source(tmp_path, spec))
+    params = {p["name"]: p for p in cmd["parameters"]}
+    assert set(params) == {"file", "caption"}
+    assert params["file"]["location"] == "file"
+    assert params["file"]["type"] == "str"
+    assert "(file path)" in params["file"]["description"]
+    assert params["caption"]["location"] == "body"
+
+    upload = tmp_path / "photo.png"
+    upload.write_bytes(b"\x89PNG\r\n")
+    data = send(spec, "upload-image", "--file", str(upload), "--caption", "my photo")
+    assert data["type"].startswith("multipart/form-data; boundary=")
+    body = data["body"].encode("latin-1")
+    assert b'name="file"; filename="photo.png"' in body
+    assert b"Content-Type: image/png" in body
+    assert b"\r\n\r\n\x89PNG\r\n\r\n" in body
+    assert b'name="caption"\r\n\r\nmy photo\r\n' in body
+
+
+def test_missing_upload_file(tmp_path, echo_server):
+    missing = tmp_path / "missing.png"
+    result = _cli(_source(tmp_path, _multipart_spec()), "--base-url", echo_server,
+                  "upload-image", "--file", str(missing))
+    assert result.returncode == 1
+    assert str(missing) in result.stderr
+
+
+def test_multipart_without_binary_prefers_json_if_available(send):
+    spec = _multipart_no_binary_spec()
+    args = ("submit-form", "--name", "rex", "--age", "3")
+    data = send(spec, *args)
+    assert data["type"].startswith("multipart/form-data; boundary=")
+    assert 'name="name"\r\n\r\nrex\r\n' in data["body"]
+    assert 'name="age"\r\n\r\n3\r\n' in data["body"]
+    assert "filename=" not in data["body"]
+
+    content = spec["paths"]["/submit"]["post"]["requestBody"]["content"]
+    content["application/json"] = content["multipart/form-data"]
+    data = send(spec, *args)
+    assert data["type"] == "application/json"
+    assert json.loads(data["body"]) == {"name": "rex", "age": 3}
+
+
+def test_multipart_without_optional_file(send):
     spec = _multipart_spec()
     content = spec["paths"]["/upload"]["post"]["requestBody"]["content"]
     schema = content["multipart/form-data"]["schema"]
     schema["required"] = ["caption"]
     schema["properties"]["tags"] = {"type": "array", "items": {"type": "string"}}
-    cmd, = extract_openapi_commands(spec)
-    parser = build_argparse([cmd], argparse.ArgumentParser(add_help=False))
-    args = parser.parse_args([
-        "upload-image", "--caption", "Demo\r\nphoto", "--tags", '["one", ""]',
-    ])
-
-    with patch.object(httpx.Client, "send", return_value=httpx.Response(200, json={})) as send:
-        execute_openapi(args, cmd, "https://example.org", [], False, False)
-
-    request = send.call_args.args[0]
-    assert request.headers["content-type"].startswith("multipart/form-data; boundary=")
-    body = request.read()
-    assert b"filename=" not in body
-    assert b'name="caption"\r\n\r\nDemo\r\nphoto\r\n' in body
-    assert body.count(b'name="tags"') == 2
-    assert b'name="tags"\r\n\r\none\r\n' in body
-    assert b'name="tags"\r\n\r\n\r\n' in body
+    data = send(spec, "upload-image", "--caption", "Demo\r\nphoto", "--tags", '["one", ""]')
+    assert data["type"].startswith("multipart/form-data; boundary=")
+    body = data["body"]
+    assert "filename=" not in body
+    assert 'name="caption"\r\n\r\nDemo\r\nphoto\r\n' in body
+    assert body.count('name="tags"') == 2
+    assert 'name="tags"\r\n\r\none\r\n' in body
+    assert 'name="tags"\r\n\r\n\r\n' in body
 
 
 def _path_level_param_spec():
@@ -627,81 +508,40 @@ def _mixed_location_spec(method="post"):
     }
 
 
-class TestPathLevelParameters:
-    """OpenAPI 3.x: `parameters` on a path item apply to every operation."""
+@pytest.mark.parametrize("command,method", [("get-user", "GET"), ("delete-user", "DELETE")])
+def test_path_parameters_inherited_by_every_operation(send, command, method):
+    data = send(_path_level_param_spec(), command, "--user-id", "u-42", "--verbose", "yes")
+    assert data["method"] == method
+    assert data["path"] == "/users/u-42?verbose=yes"
 
-    def test_inherited_by_every_operation(self):
-        cmds = extract_openapi_commands(_path_level_param_spec())
-        by_name = {c.name: c for c in cmds}
-        assert set(by_name) == {"get-user", "delete-user"}
-        for cmd in by_name.values():
-            locations = {p.original_name: p.location for p in cmd.params}
-            assert locations == {"userId": "path", "verbose": "query"}
 
-    def test_path_placeholder_is_substituted(self):
-        cmd = extract_openapi_commands(_path_level_param_spec())[0]
-        args = argparse.Namespace(user_id="u-42", verbose=None, stdin=False)
-        path, query, headers, body, files = _collect_openapi_params(cmd, args)
-        assert path == "/users/u-42"
+def test_operation_override_keeps_other_inherited_parameters(tmp_path):
+    spec = _path_level_param_spec()
+    spec["paths"]["/users/{userId}"]["get"]["parameters"] = [
+        {"name": "userId", "in": "path", "required": True, "schema": {"type": "integer"}}
+    ]
+    params = {
+        cmd["name"]: {p["name"]: (p["type"], p["location"]) for p in cmd["parameters"]}
+        for cmd in _commands(_source(tmp_path, spec))
+    }
+    assert params == {
+        "get-user": {"user-id": ("int", "path"), "verbose": ("str", "query")},
+        "delete-user": {"user-id": ("str", "path"), "verbose": ("str", "query")},
+    }
 
-    def test_operation_level_overrides_inherited(self):
-        spec = _path_level_param_spec()
-        spec["paths"]["/users/{userId}"]["get"]["parameters"] = [
-            {
-                "name": "userId",
-                "in": "path",
-                "required": True,
-                "schema": {"type": "integer"},
-            }
-        ]
-        cmds = {c.name: c for c in extract_openapi_commands(spec)}
-        get_param = next(
-            p for p in cmds["get-user"].params if p.original_name == "userId"
-        )
-        # The operation's narrower declaration wins...
-        assert get_param.python_type is int
-        # ...while the sibling operation keeps the inherited one.
-        del_param = next(
-            p for p in cmds["delete-user"].params if p.original_name == "userId"
-        )
-        assert del_param.python_type is str
-        # An override must not drop the other inherited parameters.
-        assert {p.original_name for p in cmds["get-user"].params} == {
-            "userId",
-            "verbose",
-        }
 
-    def test_operation_level_only_still_works(self):
-        spec = {
-            "openapi": "3.0.0",
-            "paths": {
-                "/items": {
-                    "get": {
-                        "operationId": "listItems",
-                        "parameters": [
-                            {"name": "limit", "in": "query",
-                             "schema": {"type": "integer"}}
-                        ],
-                        "responses": {},
-                    }
-                }
-            },
-        }
-        cmd = extract_openapi_commands(spec)[0]
-        assert [p.original_name for p in cmd.params] == ["limit"]
+def test_malformed_parameter_entries_are_skipped(tmp_path):
+    spec = {
+        "openapi": "3.0.0",
+        "paths": {"/x": {
+            "parameters": ["not-a-dict", {"no_name": True}],
+            "get": {"operationId": "getX", "responses": {}},
+        }},
+    }
+    [cmd] = _commands(_source(tmp_path, spec))
+    assert cmd["parameters"] == []
 
-    def test_malformed_parameter_entries_are_skipped(self):
-        spec = {
-            "openapi": "3.0.0",
-            "paths": {
-                "/x": {
-                    "parameters": ["not-a-dict", {"no_name": True}],
-                    "get": {"operationId": "getX", "responses": {}},
-                }
-            },
-        }
-        cmd = extract_openapi_commands(spec)[0]
-        assert cmd.params == []
+
 def _collision_spec(*entries):
     """Build a spec from (path, method, operationId) triples."""
     paths: dict = {}
@@ -713,155 +553,68 @@ def _collision_spec(*entries):
     return {"openapi": "3.0.0", "paths": paths}
 
 
-class TestCommandNameCollisions:
-    """Colliding OpenAPI command names must stay unique and addressable."""
-
-    def test_three_way_collision_stays_unique(self):
-        spec = _collision_spec(
-            ("/a", "post", "doThing"),
-            ("/b", "post", "doThing"),
-            ("/c", "post", "doThing"),
-        )
-        names = [c.name for c in extract_openapi_commands(spec)]
-        assert len(names) == len(set(names))
-        assert names == ["do-thing", "do-thing-post", "do-thing-post-2"]
-
-    def test_three_way_collision_builds_a_parser(self):
-        spec = _collision_spec(
-            ("/a", "post", "doThing"),
-            ("/b", "post", "doThing"),
-            ("/c", "post", "doThing"),
-        )
-        cmds = extract_openapi_commands(spec)
-        parser = build_argparse(cmds, argparse.ArgumentParser(add_help=False))
-        for cmd in cmds:
-            args = parser.parse_args([cmd.name])
-            assert args._cmd is cmd
-
-    def test_method_suffix_used_when_free(self):
-        spec = _collision_spec(
-            ("/a", "get", "doThing"),
-            ("/b", "post", "doThing"),
-        )
-        assert [c.name for c in extract_openapi_commands(spec)] == [
-            "do-thing",
-            "do-thing-post",
-        ]
-
-    def test_alias_never_shadows_another_natural_name(self):
-        spec = _collision_spec(
-            ("/a", "post", "doThing"),
-            ("/b", "post", "doThing"),
-            ("/c", "post", "doThingPost"),
-        )
-        cmds = extract_openapi_commands(spec)
-        names = [c.name for c in cmds]
-        assert len(names) == len(set(names))
-        by_op = {c.path: c.name for c in cmds}
-        assert by_op["/c"] == "do-thing-post"
-        assert by_op["/b"] == "do-thing-post-2"
-
-    def test_pathless_slug_names_still_unique(self):
-        spec = _collision_spec(
-            ("/items", "get", None),
-            ("/items", "post", None),
-        )
-        names = [c.name for c in extract_openapi_commands(spec)]
-        assert names == ["get-items", "post-items"]
-
-    def test_no_collision_leaves_names_untouched(self):
-        spec = _collision_spec(
-            ("/a", "get", "listThings"),
-            ("/b", "post", "createThing"),
-        )
-        assert [c.name for c in extract_openapi_commands(spec)] == [
-            "list-things",
-            "create-thing",
-        ]
-
-    def test_distinct_operation_ids_that_kebab_alike_stay_addressable(self):
-        # A perfectly valid spec: four different operationIds that all
-        # normalize to the same CLI name. Every operation must keep its own
-        # command, and that command must carry its own path and method.
-        spec = _collision_spec(
-            ("/pets", "get", "listPets"),
-            ("/pets", "post", "list-pets"),
-            ("/pets/all", "get", "list_pets"),
-            ("/pets/legacy", "get", "ListPets"),
-        )
-        cmds = extract_openapi_commands(spec)
-        wire = {c.name: (c.method, c.path) for c in cmds}
-        assert wire == {
-            "list-pets": ("get", "/pets"),
-            "list-pets-post": ("post", "/pets"),
-            "list-pets-get": ("get", "/pets/all"),
-            "list-pets-get-2": ("get", "/pets/legacy"),
-        }
-        parser = build_argparse(cmds, argparse.ArgumentParser(add_help=False))
-        for cmd in cmds:
-            assert parser.parse_args([cmd.name])._cmd is cmd
+@pytest.mark.parametrize(
+    "entries,names",
+    [
+        (
+            [("/a", "post", "doThing"), ("/b", "post", "doThing"), ("/c", "post", "doThing")],
+            ["do-thing", "do-thing-post", "do-thing-post-2"],
+        ),
+        (
+            [("/a", "get", "doThing"), ("/b", "post", "doThing")],
+            ["do-thing", "do-thing-post"],
+        ),
+        (
+            [("/a", "post", "doThing"), ("/b", "post", "doThing"), ("/c", "post", "doThingPost")],
+            ["do-thing", "do-thing-post-2", "do-thing-post"],
+        ),
+        (
+            [("/items", "get", None), ("/items", "post", None)],
+            ["get-items", "post-items"],
+        ),
+        (
+            [("/a", "get", "listThings"), ("/b", "post", "createThing")],
+            ["list-things", "create-thing"],
+        ),
+        (
+            [
+                ("/pets", "get", "listPets"), ("/pets", "post", "list-pets"),
+                ("/pets/all", "get", "list_pets"), ("/pets/legacy", "get", "ListPets"),
+            ],
+            ["list-pets", "list-pets-post", "list-pets-get", "list-pets-get-2"],
+        ),
+    ],
+)
+def test_command_names_remain_unique_and_addressable(tmp_path, send, entries, names):
+    spec = _collision_spec(*entries)
+    assert [cmd["name"] for cmd in _commands(_source(tmp_path, spec))] == names
+    for name, (path, method, _) in zip(names, entries, strict=True):
+        data = send(spec, name)
+        assert (data["method"], data["path"]) == (method.upper(), path)
 
 
-class TestQueryParamsStayOutOfBody:
-    """Query, header and path values travel outside the JSON body."""
+@pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
+def test_transport_fields_stay_out_of_json_body(send, method):
+    data = send(
+        _mixed_location_spec(method), "create-item", "--tenant-id", "acme",
+        "--region", "eu", "--dry-run", "yes", "--x-trace", "abc123",
+        "--name", "widget", "--qty", "3",
+    )
+    assert data["method"] == method.upper()
+    assert data["path"] == "/tenants/acme/items?dryRun=yes&region=eu"
+    assert data["trace"] == "abc123"
+    assert json.loads(data["body"]) == {"name": "widget", "qty": 3}
 
-    @pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
-    def test_query_param_not_copied_into_json_body(self, method):
-        cmd = extract_openapi_commands(_mixed_location_spec(method))[0]
-        args = argparse.Namespace(
-            tenant_id="acme", dry_run=None, region="eu", x_trace=None,
-            name="widget", qty=3, stdin=False,
-        )
-        path, query, headers, body, files = _collect_openapi_params(cmd, args)
-        assert body == {"name": "widget", "qty": 3}
-        assert query == {"region": "eu"}
-        assert path == "/tenants/acme/items"
 
-    def test_header_and_path_still_excluded_from_body(self):
-        cmd = extract_openapi_commands(_mixed_location_spec())[0]
-        args = argparse.Namespace(
-            tenant_id="acme", dry_run="yes", region=None, x_trace="abc123",
-            name="widget", qty=None, stdin=False,
-        )
-        path, query, headers, body, files = _collect_openapi_params(cmd, args)
-        assert body == {"name": "widget"}
-        assert headers == {"X-Trace": "abc123"}
-        assert query == {"dryRun": "yes"}
-
-    def test_body_becomes_none_when_only_query_supplied(self):
-        cmd = extract_openapi_commands(_mixed_location_spec())[0]
-        args = argparse.Namespace(
-            tenant_id="acme", dry_run=None, region="eu", x_trace=None,
-            name=None, qty=None, stdin=False,
-        )
-        path, query, headers, body, files = _collect_openapi_params(cmd, args)
-        assert body is None
-        assert query == {"region": "eu"}
-
-    def test_query_and_header_still_collected_with_stdin_body(self, monkeypatch):
-        import io
-        cmd = extract_openapi_commands(_mixed_location_spec())[0]
-        monkeypatch.setattr(sys, "stdin", io.StringIO('{"name": "from-stdin"}'))
-        args = argparse.Namespace(
-            tenant_id="acme", dry_run=None, region="eu", x_trace="abc123",
-            name=None, qty=None, stdin=True,
-        )
-        path, query, headers, body, files = _collect_openapi_params(cmd, args)
-        assert body == {"name": "from-stdin"}
-        assert query == {"region": "eu"}
-        assert headers == {"X-Trace": "abc123"}
-
-    def test_get_verb_unaffected(self):
-        cmd = extract_openapi_commands(_mixed_location_spec("get"))[0]
-        args = argparse.Namespace(
-            tenant_id="acme", dry_run=None, region="eu", x_trace="abc123",
-            name=None, qty=None, stdin=False,
-        )
-        path, query, headers, body, files = _collect_openapi_params(cmd, args)
-        assert body is None
-        assert query == {"region": "eu"}
-        assert headers == {"X-Trace": "abc123"}
-        assert path == "/tenants/acme/items"
+@pytest.mark.parametrize("method", ["get", "post"])
+def test_transport_fields_alone_do_not_create_a_body(send, method):
+    spec = _mixed_location_spec(method)
+    op = spec["paths"]["/tenants/{tenantId}/items"][method]
+    del op["requestBody"]["content"]["application/json"]["schema"]["required"]
+    data = send(spec, "create-item", "--tenant-id", "acme", "--region", "eu", "--x-trace", "abc123")
+    assert data["body"] == ""
+    assert data["path"] == "/tenants/acme/items?region=eu"
+    assert data["trace"] == "abc123"
 
 
 # ---------------------------------------------------------------------------
@@ -1009,52 +762,27 @@ class TestStrictBodySchemaOnTheWire:
         }
 
 
-def _run_form_command(tmp_path, media, args):
-    class Echo(BaseHTTPRequestHandler):
-        def do_POST(self):
-            body = self.rfile.read(int(self.headers["Content-Length"] or 0)).decode()
-            payload = json.dumps({"type": self.headers["Content-Type"], "body": body}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
-
-        def log_message(self, *args):
-            pass
-
-    server = HTTPServer(("127.0.0.1", 0), Echo)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        spec = {
-            "openapi": "3.0.0",
-            "info": {"title": "form", "version": "1"},
-            "servers": [{"url": f"http://127.0.0.1:{server.server_port}"}],
-            "paths": {
-                "/messages": {
-                    "post": {
-                        "operationId": "createMessage",
-                        "requestBody": {
-                            "content": {"application/x-www-form-urlencoded": media}
-                        },
-                        "responses": {"200": {"description": "ok"}},
-                    }
+def _run_form_command(tmp_path, echo_server, media, args):
+    spec = {
+        "openapi": "3.0.0",
+        "info": {"title": "form", "version": "1"},
+        "servers": [{"url": echo_server}],
+        "paths": {
+            "/messages": {
+                "post": {
+                    "operationId": "createMessage",
+                    "requestBody": {
+                        "content": {"application/x-www-form-urlencoded": media}
+                    },
+                    "responses": {"200": {"description": "ok"}},
                 }
-            },
-        }
-        spec_path = tmp_path / "openapi.json"
-        spec_path.write_text(json.dumps(spec))
-        return subprocess.run(
-            [*CLI, "--spec", str(spec_path), "--json",
-             "create-message", *args],
-            capture_output=True, text=True, timeout=15,
-        )
-    finally:
-        server.shutdown()
-        server.server_close()
+            }
+        },
+    }
+    return _cli(_source(tmp_path, spec), "--json", "create-message", *args)
 
 
-def test_form_urlencoded_body_is_sent_as_form(tmp_path):
+def test_form_urlencoded_body_is_sent_as_form(tmp_path, echo_server):
     media = {
         "schema": {
             "type": "object",
@@ -1063,7 +791,7 @@ def test_form_urlencoded_body_is_sent_as_form(tmp_path):
         }
     }
     result = _run_form_command(
-        tmp_path, media, ["--to", "+15550100", "--body", "hi there"]
+        tmp_path, echo_server, media, ["--to", "+15550100", "--body", "hi there"]
     )
     assert result.returncode == 0, result.stderr
     data = json.loads(result.stdout)
@@ -1071,7 +799,7 @@ def test_form_urlencoded_body_is_sent_as_form(tmp_path):
     assert data["body"] == "To=%2B15550100&Body=hi+there"
 
 
-def test_form_urlencoded_body_follows_encoding_styles(tmp_path):
+def test_form_urlencoded_body_follows_encoding_styles(tmp_path, echo_server):
     media = {
         "schema": {
             "type": "object",
@@ -1087,7 +815,7 @@ def test_form_urlencoded_body_follows_encoding_styles(tmp_path):
         },
     }
     result = _run_form_command(
-        tmp_path,
+        tmp_path, echo_server,
         media,
         [
             "--metadata", '{"order": "7"}',
@@ -1103,16 +831,16 @@ def test_form_urlencoded_body_follows_encoding_styles(tmp_path):
     )
 
 
-def test_form_urlencoded_body_without_properties_takes_req_json(tmp_path):
+def test_form_urlencoded_body_without_properties_takes_req_json(tmp_path, echo_server):
     media = {"schema": {"type": "object", "additionalProperties": True}}
-    result = _run_form_command(tmp_path, media, ["--req-json", '{"grant_type": "x"}'])
+    result = _run_form_command(tmp_path, echo_server, media, ["--req-json", '{"grant_type": "x"}'])
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["body"] == "grant_type=x"
 
 
-def test_form_urlencoded_body_rejects_a_json_list(tmp_path):
+def test_form_urlencoded_body_rejects_a_json_list(tmp_path, echo_server):
     media = {"schema": {"type": "object", "properties": {"To": {"type": "string"}}}}
-    result = _run_form_command(tmp_path, media, ["--req-json", '[{"To": "x"}]'])
+    result = _run_form_command(tmp_path, echo_server, media, ["--req-json", '[{"To": "x"}]'])
     assert result.returncode == 1
     assert "Traceback" not in result.stderr
     assert "takes a form body" in result.stderr

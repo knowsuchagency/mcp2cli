@@ -1,14 +1,6 @@
-<p align="center">
-  <img src="https://raw.githubusercontent.com/knowsuchagency/mcp2cli/main/assets/hero.png" alt="mcp2cli — one CLI for every API" width="700">
-</p>
+# mcp2cli
 
-<h1 align="center">mcp2cli</h1>
-
-<p align="center">
-  Turn any MCP server, OpenAPI spec, or GraphQL endpoint into a CLI — at runtime, with zero codegen.<br>
-  <strong>Save 96–99% of the tokens wasted on tool schemas every turn.</strong><br><br>
-  <a href="https://www.orangecountyai.com/blog/mcp2cli-one-cli-for-every-api-zero-wasted-tokens"><strong>Read the full writeup →</strong></a>
-</p>
+Turn any MCP server, OpenAPI spec, or GraphQL endpoint into a CLI at runtime, without code generation.
 
 ## Install
 
@@ -21,7 +13,7 @@ go install github.com/knowsuchagency/mcp2cli/v4@latest
 mcp2cli --version
 ```
 
-Go puts `mcp2cli` in `GOBIN` or, by default, `$(go env GOPATH)/bin`. Add that directory to your `PATH` if your shell can't find the command. Replace `@latest` with `@v4.1.0` to pin a release.
+Go puts `mcp2cli` in `GOBIN` or, by default, `$(go env GOPATH)/bin`. Add that directory to your `PATH` if your shell can't find the command. Replace `@latest` with `@v4.1.1` to pin a release.
 
 To build from a checkout instead:
 
@@ -43,7 +35,7 @@ uvx mcp2cli --help
 uv tool install mcp2cli
 ```
 
-Version 4 ships a native Go executable in platform-specific Python wheels. No Go compiler or Python packages are required to run the installed CLI. `python -m mcp2cli` launches the same executable. The previous Python implementation is retained as a test reference, not installed as a library.
+The wheels contain the native Go executable. You don't need a Go compiler or any Python dependencies. `python -m mcp2cli` launches the same executable.
 
 Prebuilt targets: Linux (glibc 2.17+ or musl 1.2+), macOS 12+, and Windows, each on x86-64 and ARM64.
 
@@ -184,7 +176,7 @@ mcp2cli --mcp-stdio "node server.js" --env API_KEY=sk-... --env DEBUG=1 \
 
 ### Raw tool definitions (`--schema`)
 
-`--list` shows a token-cheap, flattened view of each tool's parameters. When you
+`--list` shows a flattened view of each tool's parameters. When you
 need the exact wire contract — nested objects, `anyOf` branches, `default`,
 `outputSchema` — ask for the raw definition instead:
 
@@ -259,7 +251,7 @@ How a client reaches the daemon depends on the platform:
 | Platform | Transport | Notes |
 |---|---|---|
 | macOS, Linux | Unix domain socket (`<name>.sock`) | `sessions/` is `0700`, metadata `0600` |
-| Windows | Loopback TCP on `127.0.0.1` | Windows CPython has no `socket.AF_UNIX` |
+| Windows | Loopback TCP on `127.0.0.1` | Also used on macOS and Linux when the socket path is too long |
 
 Every request carries a per-session token that the daemon generates on start,
 so another local process cannot drive your session by connecting to its port.
@@ -356,13 +348,13 @@ Configs are stored in `~/.config/mcp2cli/baked.json`. Override with `MCP2CLI_CON
 
 ### Usage-aware tool ranking
 
-mcp2cli tracks tool invocations locally and uses that data to rank `--list` output, reducing token costs for LLM agents working with large servers.
+mcp2cli tracks tool invocations locally and uses that data to rank `--list` output.
 
 ```bash
-# Default --list: ~1,400 tokens for 96 tools
+# List all tools
 mcp2cli @myapi --list
 
-# Top 10 most-used tools, names only: ~20 tokens
+# Top 10 most-used tools, names only
 mcp2cli @myapi --list --top 10 --compact
 
 # Sort by most recently used
@@ -419,8 +411,7 @@ mcp2cli --spec ./spec.json --head 5 list-records
 # Pipe-friendly (compact JSON when not a TTY)
 mcp2cli --spec ./spec.json list-pets | jq '.[] | .name'
 
-# TOON output — token-efficient encoding for LLM consumption
-# Best for large uniform arrays (40-60% fewer tokens than JSON)
+# TOON output (requires @toon-format/cli)
 mcp2cli --mcp https://mcp.example.com/sse --toon list-tags
 ```
 
@@ -486,7 +477,7 @@ Options:
   --json                  Force valid JSON output for every command (--list and tool
                           calls). MCP calls emit the full result envelope including
                           structuredContent. Takes precedence over --raw and --toon.
-  --toon                  Encode output as TOON (token-efficient for LLMs)
+  --toon                  Encode output as TOON
   --head N                Limit output to first N records (arrays)
   --version               Show version
 
@@ -502,8 +493,6 @@ Bake mode:
 
 Subcommands and their flags are generated dynamically from the spec or MCP server tool definitions. Run `<subcommand> --help` for details.
 
-> For token savings analysis, architecture details, and comparison to Anthropic's Tool Search, see the **[full writeup on the OCAI blog](https://www.orangecountyai.com/blog/mcp2cli-one-cli-for-every-api-zero-wasted-tokens)**.
-
 ## Development
 
 ```bash
@@ -516,8 +505,11 @@ CGO_ENABLED=0 go build -o build/mcp2cli .
 uv build --wheel
 uv sync --group test --no-editable
 
-# Run subprocess tests against Go and unit tests against the Python reference
-PYTHONPATH="$PWD/src" MCP2CLI_BINARY="$PWD/.venv/bin/mcp2cli" .venv/bin/python -m pytest tests/
+# The output tests use the official TOON encoder
+npm install -g @toon-format/cli
+
+# Test the installed executable, or set MCP2CLI_BINARY to another build
+uv run --no-sync python -m pytest tests/
 ```
 
 To cross-compile, pass a platform tag, for example `uv build --wheel -Cplatform=win_arm64`. The target list is in `wheel_backend/go_wheel.py`. CI builds the wheels with `CGO_ENABLED=0`, installs them using pip, and checks both entry points. Publishing requires a matching `vX.Y.Z` tag. The `pypi` job uses the repository's `PYPI_TOKEN` secret, or PyPI Trusted Publishing if that secret is absent.

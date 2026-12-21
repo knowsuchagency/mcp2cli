@@ -88,7 +88,7 @@ Options:
   --raw                   Print raw response body
   --json                  Force valid JSON for every command. --list emits a JSON array;
                           MCP calls emit the full envelope (structuredContent, isError).
-  --toon                  Encode output as TOON (token-efficient for LLMs)
+  --toon                  Encode output as TOON
   --head N                Limit output to first N records (arrays)
   --version               Show version
 
@@ -338,13 +338,13 @@ mcp2cli --spec https://api.example.com/spec.json --refresh --list    # Force ref
 mcp2cli --spec https://api.example.com/spec.json --cache-ttl 86400 --list  # 24h TTL
 ```
 
-### TOON output (token-efficient for LLMs)
+### TOON output
 
 ```bash
 mcp2cli --mcp https://mcp.example.com/sse --toon list-tags
 ```
 
-Best for large uniform arrays — 40-60% fewer tokens than JSON.
+Requires the `@toon-format/cli` encoder.
 
 ### Truncating large responses with --head
 

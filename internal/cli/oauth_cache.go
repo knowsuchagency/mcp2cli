@@ -60,7 +60,7 @@ func secureOAuthPath(path string, perm os.FileMode) error {
 }
 
 func (s oauthStore) read(name string, dst any) bool {
-	data, err := os.ReadFile(filepath.Join(string(s), name))
+	data, err := readPrivate(filepath.Join(string(s), name))
 	return err == nil && json.Unmarshal(data, dst) == nil
 }
 
