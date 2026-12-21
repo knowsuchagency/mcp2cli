@@ -40,8 +40,8 @@ func TestOAuthGrantIsolation(t *testing.T) {
 	}
 	for _, g := range grants {
 		a := oauthTransport(g.o, nil).(*oauthRoundTripper)
-		if got, err := a.access(context.Background(), ""); err != nil || got != "" || a.discovery.Metadata.Issuer != "" || a.expiry != 0 {
-			t.Fatalf("%s inherited an unrelated grant: %q, %v", g.token, got, err)
+		if got, err := a.access(context.Background(), ""); err != nil || got.token != "" || a.discovery.Metadata.Issuer != "" || a.expiry != 0 {
+			t.Fatalf("%s inherited an unrelated grant: %q, %v", g.token, got.token, err)
 		}
 		if g.o.oauthID == "" {
 			// Even an identical ID from dynamic registration is distinct.
@@ -57,8 +57,8 @@ func TestOAuthGrantIsolation(t *testing.T) {
 			g.o.oauthFlow = "client_credentials"
 		}
 		a := oauthTransport(g.o, nil).(*oauthRoundTripper)
-		if got, err := a.access(context.Background(), ""); err != nil || got != g.token || a.tokens.Refresh != "renew-"+g.token || a.expiry <= oauthNow() || a.discovery.Metadata.Issuer != "https://issuer.test" {
-			t.Fatalf("failed to restore %s: %q, %v", g.token, got, err)
+		if got, err := a.access(context.Background(), ""); err != nil || got.token != g.token || a.tokens.Refresh != "renew-"+g.token || a.expiry <= oauthNow() || a.discovery.Metadata.Issuer != "https://issuer.test" {
+			t.Fatalf("failed to restore %s: %q, %v", g.token, got.token, err)
 		}
 	}
 }
@@ -104,8 +104,8 @@ func TestOAuthPrivateGrantRecovery(t *testing.T) {
 		}
 	}
 	fresh := oauthTransport(o, nil).(*oauthRoundTripper)
-	if got, err := fresh.access(context.Background(), ""); err != nil || got != "" || fresh.client.ID != "" || len(fresh.client.Redirects) != 0 {
-		t.Fatalf("accepted corrupt grant: %q, %v", got, err)
+	if got, err := fresh.access(context.Background(), ""); err != nil || got.token != "" || fresh.client.ID != "" || len(fresh.client.Redirects) != 0 {
+		t.Fatalf("accepted corrupt grant: %q, %v", got.token, err)
 	}
 }
 
@@ -129,8 +129,8 @@ func TestOAuthLegacyRefreshWithoutDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	fresh := oauthTransport(o, nil).(*oauthRoundTripper)
-	if got, err := fresh.access(context.Background(), ""); err != nil || got != "fresh" || fresh.tokens.Refresh != "renew" {
-		t.Fatalf("legacy grant did not refresh at the resource origin: %q, %v", got, err)
+	if got, err := fresh.access(context.Background(), ""); err != nil || got.token != "fresh" || fresh.tokens.Refresh != "renew" {
+		t.Fatalf("legacy grant did not refresh at the resource origin: %q, %v", got.token, err)
 	}
 	if _, err := os.Stat(filepath.Join(string(a.store), "tokens_meta.json")); !os.IsNotExist(err) {
 		t.Fatal("refresh without expiry left a stale sidecar")

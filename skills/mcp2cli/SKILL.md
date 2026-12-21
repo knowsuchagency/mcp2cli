@@ -78,7 +78,7 @@ Options:
                           (headless hosts: VPS over SSH, containers)
   --cache-key KEY         Custom cache key
   --cache-ttl SECONDS     Cache TTL (default: 3600)
-  --refresh               Bypass cache
+  --refresh               Bypass cached discovery data (OAuth tokens refresh automatically)
   --list                  List available subcommands
   --search PATTERN        Search tools by name or description (implies --list)
   --schema TOOL           Print one MCP tool's raw definition (inputSchema,
@@ -337,6 +337,8 @@ Specs and MCP tool lists are cached in `~/.cache/mcp2cli/` (1h TTL). Local files
 mcp2cli --spec https://api.example.com/spec.json --refresh --list    # Force refresh
 mcp2cli --spec https://api.example.com/spec.json --cache-ttl 86400 --list  # 24h TTL
 ```
+
+If the server rejects a freshly renewed OAuth token, an unattended request can exit 3. Show the login hint from stderr to the user. Repeating the call with `--refresh` only bypasses cached discovery data.
 
 ### TOON output
 
