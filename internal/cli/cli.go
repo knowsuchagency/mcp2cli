@@ -16,7 +16,7 @@ import (
 )
 
 // Release wheels set this from project metadata with -ldflags -X.
-var version = "4.1.1"
+var version = "4.2.0"
 
 type options struct {
 	endpoint, transport, search, order, schema                                                string
