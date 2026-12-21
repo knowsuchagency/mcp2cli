@@ -166,10 +166,14 @@ func kindOf(s object) string {
 		return k
 	}
 	if types, ok := s["type"].([]any); ok {
+		var concrete []string
 		for _, v := range types {
 			if k, ok := v.(string); ok && k != "null" {
-				return k
+				concrete = append(concrete, k)
 			}
+		}
+		if len(concrete) == 1 {
+			return concrete[0]
 		}
 	}
 	if choices, ok := s["enum"].([]any); ok && len(choices) > 0 {

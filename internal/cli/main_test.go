@@ -69,3 +69,27 @@ func TestAliasReservesExistingSuffix(t *testing.T) {
 		t.Fatalf("unstable aliases: %v", tools)
 	}
 }
+
+func TestMultiTypeParameterIsStringFlag(t *testing.T) {
+	tool := tool{InputSchema: json.RawMessage(`{
+ "properties":{
+  "id":{"type":["integer","string"]},
+  "flag":{"type":["boolean","string"]},
+  "count":{"type":["integer","null"]}
+ }}`)}
+	params, err := tool.parameters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, err := arguments(params, []string{"--id", "abc", "--flag", "maybe", "--count", "3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != `{"count":3,"flag":"maybe","id":"abc"}` {
+		t.Fatalf("wrong arguments: %s", b)
+	}
+}
