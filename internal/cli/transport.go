@@ -12,15 +12,22 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 )
 
 const (
-	protocol = "2025-11-25"
-	maxBytes = 32 << 20
+	protocol       = "2025-11-25"
+	modernProtocol = "2026-07-28"
+	maxBytes       = 32 << 20
+
+	codeMethodNotFound             = -32601
+	codeUnsupportedProtocolVersion = -32022
 )
+
+var legacyProtocols = []string{protocol, "2025-06-18", "2025-03-26", "2024-11-05"}
 
 var errMCPDisconnect = errors.New("server disconnected unexpectedly; it may have crashed or exited. Check the server command and its logs")
 
@@ -113,8 +120,9 @@ type mcpWire interface {
 
 type mcpConnection struct {
 	mcpWire
-	mu sync.Mutex // One outstanding client request; server requests are independent.
-	id int
+	mu     sync.Mutex // One outstanding client request; server requests are independent.
+	id     int
+	modern bool
 }
 
 func connectMCP(ctx context.Context, o options) (mcpClient, error) {
@@ -135,7 +143,7 @@ func connectMCP(ctx context.Context, o options) (mcpClient, error) {
 		if err != nil {
 			return nil, err
 		}
-		return initializeMCP(ctx, w, len(roots) != 0)
+		return initializeMCP(ctx, w, len(roots) != 0, o.protocol)
 	}
 	u, err := url.Parse(o.endpoint)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
@@ -146,12 +154,10 @@ func connectMCP(ctx context.Context, o options) (mcpClient, error) {
 		if err != nil {
 			return nil, err
 		}
-		return initializeMCP(ctx, w, len(roots) != 0)
+		return initializeMCP(ctx, w, len(roots) != 0, o.protocol)
 	}
 	c, err := connect(o.transport == "sse")
-	// Never retry discovery or calls: they may already have had side effects.
-	var failure *oauthFailure
-	if err != nil && ctx.Err() == nil && !errors.As(err, &failure) && (o.transport == "auto" || o.transport == "") {
+	if err != nil && ctx.Err() == nil && shouldFallBackToSSE(o, err) {
 		c, err = connect(true)
 	}
 	if err != nil {
@@ -161,34 +167,166 @@ func connectMCP(ctx context.Context, o options) (mcpClient, error) {
 	return c, nil
 }
 
-func initializeMCP(ctx context.Context, wire mcpWire, hasRoots bool) (mcpClient, error) {
-	c := &mcpConnection{mcpWire: wire}
-	caps := object{}
-	if hasRoots {
-		caps["roots"] = object{"listChanged": false}
+func shouldFallBackToSSE(o options, err error) bool {
+	// Never retry discovery or calls: they may already have had side effects.
+	var failure *oauthFailure
+	// Nor retry a 2026-07-28 server over legacy SSE: it would only hide why
+	// the server refused the request.
+	var modern *modernFailure
+	var refused *rpcError
+	if errors.As(err, &failure) || errors.As(err, &modern) || errors.As(err, &refused) && refused.Code == codeUnsupportedProtocolVersion {
+		return false
 	}
-	var init struct{ ProtocolVersion string }
-	err := c.rpc(ctx, "initialize", object{"protocolVersion": protocol, "capabilities": caps, "clientInfo": object{"name": "mcp2cli", "version": version}}, &init)
-	if err == nil {
-		switch init.ProtocolVersion {
-		case protocol, "2025-06-18", "2025-03-26", "2024-11-05":
-			h, _ := wire.(*mcpHTTP)
-			if h != nil && h.legacy == nil {
-				h.headers.Set("Mcp-Protocol-Version", init.ProtocolVersion)
-			}
-			err = c.rpc(ctx, "notifications/initialized", nil, nil)
-			if err == nil && h != nil && h.legacy == nil && hasRoots {
-				go h.listenForCallbacks()
-			}
-		default:
-			err = errors.New("unsupported MCP protocol version")
-		}
+	return (o.transport == "auto" || o.transport == "") && o.protocol != modernProtocol
+}
+
+func initializeMCP(ctx context.Context, wire mcpWire, hasRoots bool, mode string) (mcpClient, error) {
+	c := &mcpConnection{mcpWire: wire}
+	var err error
+	switch mode {
+	case modernProtocol:
+		err = c.useModern(hasRoots)
+	case "legacy":
+		err = c.initialize(ctx, protocol, hasRoots)
+	default:
+		err = c.negotiate(ctx, hasRoots)
 	}
 	if err != nil {
 		c.close()
 		return nil, err
 	}
 	return c, nil
+}
+
+func (c *mcpConnection) negotiate(ctx context.Context, hasRoots bool) error {
+	err := c.initialize(ctx, protocol, hasRoots)
+	var refused *rpcError
+	if !errors.As(err, &refused) {
+		return err
+	}
+	switch refused.Code {
+	case codeUnsupportedProtocolVersion:
+		var data struct{ Supported []string }
+		_ = json.Unmarshal(refused.Data, &data)
+		if len(data.Supported) == 0 {
+			supported, err := c.discover(ctx)
+			if err != nil {
+				return &modernFailure{err}
+			}
+			data.Supported = supported
+		}
+		return c.choose(ctx, hasRoots, data.Supported)
+	case codeMethodNotFound:
+		// A 2026-07-28 server may dispatch initialize before it checks the
+		// version. If it cannot discover either, it is some other server.
+		supported, discoverErr := c.discover(ctx)
+		if discoverErr != nil {
+			return err
+		}
+		return c.choose(ctx, hasRoots, supported)
+	}
+	return err
+}
+
+func (c *mcpConnection) initialize(ctx context.Context, requested string, hasRoots bool) error {
+	caps := object{}
+	if hasRoots {
+		caps["roots"] = object{"listChanged": false}
+	}
+	var init struct{ ProtocolVersion string }
+	if err := c.rpc(ctx, "initialize", object{"protocolVersion": requested, "capabilities": caps, "clientInfo": object{"name": "mcp2cli", "version": version}}, &init); err != nil {
+		return err
+	}
+	if !slices.Contains(legacyProtocols, init.ProtocolVersion) {
+		return errors.New("unsupported MCP protocol version")
+	}
+	h, _ := c.mcpWire.(*mcpHTTP)
+	if h != nil && h.legacy == nil {
+		h.headers.Set("Mcp-Protocol-Version", init.ProtocolVersion)
+	}
+	if err := c.rpc(ctx, "notifications/initialized", nil, nil); err != nil {
+		return err
+	}
+	if h != nil && h.legacy == nil && hasRoots {
+		go h.listenForCallbacks()
+	}
+	return nil
+}
+
+func (c *mcpConnection) discover(ctx context.Context) ([]string, error) {
+	c.setModern(true)
+	var result struct{ SupportedVersions []string }
+	if err := c.rpc(ctx, "server/discover", object{}, &result); err != nil {
+		return nil, err
+	}
+	return result.SupportedVersions, nil
+}
+
+func (c *mcpConnection) choose(ctx context.Context, hasRoots bool, supported []string) error {
+	if slices.Contains(supported, modernProtocol) {
+		if err := c.useModern(hasRoots); err != nil {
+			return &modernFailure{err}
+		}
+		return nil
+	}
+	c.setModern(false)
+	if i := slices.IndexFunc(supported, func(v string) bool { return slices.Contains(legacyProtocols, v) }); i >= 0 {
+		if err := c.initialize(ctx, supported[i], hasRoots); err != nil {
+			return &modernFailure{err}
+		}
+		return nil
+	}
+	return &modernFailure{fmt.Errorf("unsupported MCP protocol version: the server supports %s, mcp2cli supports %s", strings.Join(supported, ", "), strings.Join(append(slices.Clone(legacyProtocols), modernProtocol), ", "))}
+}
+
+func (c *mcpConnection) useModern(hasRoots bool) error {
+	if hasRoots {
+		return errors.New("--root is not supported yet with MCP protocol " + modernProtocol)
+	}
+	c.setModern(true)
+	return nil
+}
+
+func (c *mcpConnection) setModern(modern bool) {
+	c.modern = modern
+	if h, ok := c.mcpWire.(*mcpHTTP); ok {
+		h.modern = modern
+		h.headers.Del("Mcp-Session-Id")
+	}
+}
+
+type modernFailure struct{ cause error }
+
+func (e *modernFailure) Error() string { return e.cause.Error() }
+func (e *modernFailure) Unwrap() error { return e.cause }
+
+func (c *mcpConnection) envelope(params any) (object, error) {
+	p := object{}
+	switch v := params.(type) {
+	case nil:
+	case object:
+		for k, x := range v {
+			p[k] = x
+		}
+	case json.RawMessage:
+		decoder := json.NewDecoder(bytes.NewReader(v))
+		decoder.UseNumber()
+		if decoder.Decode(&p) != nil {
+			return nil, errors.New("cannot encode request")
+		}
+	default:
+		return nil, errors.New("cannot encode request")
+	}
+	meta, _ := p["_meta"].(object)
+	merged := object{}
+	for k, x := range meta {
+		merged[k] = x
+	}
+	merged["io.modelcontextprotocol/protocolVersion"] = modernProtocol
+	merged["io.modelcontextprotocol/clientCapabilities"] = object{}
+	merged["io.modelcontextprotocol/clientInfo"] = object{"name": "mcp2cli", "version": version}
+	p["_meta"] = merged
+	return p, nil
 }
 
 func (c *mcpConnection) rpc(ctx context.Context, method string, params, out any) error {
@@ -198,6 +336,13 @@ func (c *mcpConnection) rpc(ctx context.Context, method string, params, out any)
 		return err
 	}
 	msg := object{"jsonrpc": "2.0", "method": method}
+	if c.modern {
+		p, err := c.envelope(params)
+		if err != nil {
+			return err
+		}
+		params = p
+	}
 	if params != nil {
 		msg["params"] = params
 	}
@@ -221,6 +366,12 @@ func (c *mcpConnection) rpc(ctx context.Context, method string, params, out any)
 	if result == nil {
 		return fmt.Errorf("%s: missing matching JSON-RPC response", method)
 	}
+	if c.modern {
+		var kind struct{ ResultType string }
+		if json.Unmarshal(result, &kind) == nil && kind.ResultType == "input_required" {
+			return fmt.Errorf("%s: the server asked for more input (input_required), which mcp2cli does not support yet", method)
+		}
+	}
 	decoder := json.NewDecoder(bytes.NewReader(result))
 	decoder.UseNumber()
 	if bytes.Equal(result, []byte("null")) || decoder.Decode(out) != nil {
@@ -234,10 +385,28 @@ type mcpMessage struct {
 	ID      json.RawMessage
 	Method  string
 	Result  json.RawMessage
-	Error   *struct {
-		Code    int
-		Message string
+	Error   *rpcError
+}
+
+type rpcError struct {
+	Code    int
+	Message string
+	Data    json.RawMessage
+}
+
+func (e *rpcError) Error() string {
+	msg := fmt.Sprintf("JSON-RPC error %d: %s", e.Code, e.Message)
+	if data := bytes.TrimSpace(e.Data); len(data) != 0 && string(data) != "null" {
+		var compact bytes.Buffer
+		if json.Compact(&compact, data) == nil {
+			data = compact.Bytes()
+		}
+		if len(data) > 512 {
+			data = append(data[:509:509], "..."...)
+		}
+		msg += " " + string(data)
 	}
+	return msg
 }
 
 func (msg *mcpMessage) resultFor(id int) (json.RawMessage, error) {
@@ -248,7 +417,7 @@ func (msg *mcpMessage) resultFor(id int) (json.RawMessage, error) {
 		if msg.Error.Code == -32000 && msg.Error.Message == "Connection closed" {
 			return nil, fmt.Errorf("Connection closed: %w", errMCPDisconnect)
 		}
-		return nil, fmt.Errorf("JSON-RPC error %d: %s", msg.Error.Code, msg.Error.Message)
+		return nil, msg.Error
 	}
 	if msg.Result == nil {
 		return nil, errors.New("missing result")

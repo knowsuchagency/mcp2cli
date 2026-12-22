@@ -884,6 +884,17 @@ def mcp_http_server():
     Yields the endpoint URL. Fail rather than silently losing transport coverage
     when the fixture cannot start.
     """
+    yield from _mcp_http_server({})
+
+
+@pytest.fixture(scope="session")
+def modern_mcp_http_server():
+    from _mcp_fixture import MODERN_PROTOCOL
+
+    yield from _mcp_http_server({"MCP_FIXTURE_PROTOCOL": MODERN_PROTOCOL})
+
+
+def _mcp_http_server(env: dict):
     import subprocess
     import time
 
@@ -893,6 +904,7 @@ def mcp_http_server():
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True, encoding="utf-8",
+        env={**os.environ, **env},
     )
     port = None
     deadline = time.time() + 10

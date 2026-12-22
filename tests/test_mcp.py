@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from _mcp_fixture import MODERN_PROTOCOL
 from conftest import CLI
 
 MCP_SERVER = str(Path(__file__).parent / "mcp_test_server.py")
@@ -809,3 +810,66 @@ class TestConnectionErrors:
         assert r.returncode != 0
         assert "Traceback" not in r.stderr
         assert "disconnected unexpectedly" in r.stderr
+
+
+class TestMCPModern:
+    def _run_stdio(self, *args, refusal=None) -> subprocess.CompletedProcess:
+        env = [f"MCP_FIXTURE_PROTOCOL={MODERN_PROTOCOL}"]
+        if refusal:
+            env.append(f"MCP_FIXTURE_REFUSAL={refusal}")
+        cmd = [*CLI, "--mcp-stdio", f"{sys.executable} {MCP_SERVER}"]
+        for item in env:
+            cmd += ["--env", item]
+        return subprocess.run([*cmd, *args], capture_output=True, text=True, encoding="utf-8", timeout=30)
+
+    def _run_http(self, url, *args) -> subprocess.CompletedProcess:
+        cmd = [*CLI, "--mcp", url, *args]
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=30)
+
+    def test_stdio_call(self):
+        r = self._run_stdio("echo", "--message", "modern stdio")
+        assert r.returncode == 0, r.stderr
+        assert "modern stdio" in r.stdout
+
+    def test_stdio_method_not_found_asks_discover(self):
+        r = self._run_stdio("echo", "--message", "discovered", refusal="method-not-found")
+        assert r.returncode == 0, r.stderr
+        assert "discovered" in r.stdout
+
+    def test_http_list_and_call(self, modern_mcp_http_server):
+        listed = self._run_http(modern_mcp_http_server, "--list")
+        assert listed.returncode == 0, listed.stderr
+        assert "add-numbers" in listed.stdout
+        r = self._run_http(modern_mcp_http_server, "add-numbers", "--a", "2", "--b", "3")
+        assert r.returncode == 0, r.stderr
+        assert "5" in r.stdout
+
+    def test_http_resource_and_prompt_carry_mcp_name(self, modern_mcp_http_server):
+        r = self._run_http(modern_mcp_http_server, "--read-resource", "file:///test/doc.txt")
+        assert r.returncode == 0, r.stderr
+        r = self._run_http(modern_mcp_http_server, "--get-prompt", "greeting", "--prompt-arg", "name=Alice")
+        assert r.returncode == 0, r.stderr
+        assert "Alice" in r.stdout
+
+    def test_http_pinned_protocol(self, modern_mcp_http_server):
+        r = self._run_http(modern_mcp_http_server, "--protocol", MODERN_PROTOCOL, "echo", "--message", "pinned")
+        assert r.returncode == 0, r.stderr
+        assert "pinned" in r.stdout
+
+    def test_input_required_exits_nonzero(self, modern_mcp_http_server):
+        r = self._run_http(modern_mcp_http_server, "deploy", "--env", "prod")
+        assert r.returncode == 1
+        assert "input_required" in r.stderr
+        assert r.stdout == ""
+
+    def test_legacy_pin_reports_the_servers_error(self, modern_mcp_http_server):
+        """Falling back to SSE used to hide the server's 400 body behind HTTP 405."""
+        r = self._run_http(modern_mcp_http_server, "--protocol", "legacy", "--list")
+        assert r.returncode != 0
+        assert "-32022" in r.stderr
+        assert MODERN_PROTOCOL in r.stderr
+        assert "405" not in r.stderr
+
+    def test_sse_cannot_carry_2026_07_28(self, modern_mcp_http_server):
+        r = self._run_http(modern_mcp_http_server, "--protocol", MODERN_PROTOCOL, "--transport", "sse", "--list")
+        assert r.returncode == 2

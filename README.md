@@ -69,6 +69,10 @@ mcp2cli --mcp https://mcp.example.com/sse --auth-header "x-api-key:sk-..." \
 # Force a specific transport (skip streamable HTTP fallback dance)
 mcp2cli --mcp https://mcp.example.com/sse --transport sse --list
 
+# A server that only speaks MCP 2026-07-28 works with the default --protocol auto.
+# Pin it to skip the initialize attempt:
+mcp2cli --mcp https://mcp.example.com/mcp --protocol 2026-07-28 --list
+
 # Search tools by name or description (case-insensitive substring match)
 mcp2cli --mcp https://mcp.example.com/sse --search "task"
 ```
@@ -474,6 +478,7 @@ Options:
   --auth-header K:V       HTTP header (repeatable, value supports env:/file: prefixes)
   --base-url URL          Override base URL from spec
   --transport TYPE        MCP HTTP transport: auto|sse|streamable (default: auto)
+  --protocol VERSION      MCP protocol: auto|legacy|2026-07-28 (default: auto)
   --env KEY=VALUE         Env var for MCP stdio server (repeatable)
   --root PATH|FILE_URI    Expose a filesystem root to an MCP server (repeatable)
   --complete SPEC         Complete an MCP prompt or resource-template argument
