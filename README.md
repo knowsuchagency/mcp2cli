@@ -214,6 +214,16 @@ mcp2cli --mcp-stdio "node server.js" --env API_KEY=sk-... --env DEBUG=1 \
   search --query "test"
 ```
 
+#### Try it against a local memory server
+
+[Claude-Mem](https://github.com/thedotmack/claude-mem) is a local-first persistent memory MCP server backed by SQLite FTS5 that runs over stdio with no account or API key required:
+
+```bash
+mcp2cli --mcp-stdio "npx -y claude-mem@17.18.1 mcp" --list
+mcp2cli --mcp-stdio "npx -y claude-mem@17.18.1 mcp" \
+  search --query "sqlite" --limit 5
+```
+
 ### Raw tool definitions (`--schema`)
 
 `--list` shows a flattened view of each tool's parameters. When you
