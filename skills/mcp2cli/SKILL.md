@@ -183,6 +183,21 @@ mcp2cli --mcp https://mcp.example.com/sse --transport streamable --list
 mcp2cli --mcp https://mcp.example.com/mcp --protocol 2026-07-28 --list
 ```
 
+Runnable Streamable HTTP example with the hosted [Firecrawl](https://www.firecrawl.dev/?utm_source=mcp2cli&utm_medium=integration) MCP server (`https://mcp.firecrawl.dev/v2/mcp`):
+
+```bash
+# Keyless discovery and web search (daily per-IP limit)
+mcp2cli --mcp https://mcp.firecrawl.dev/v2/mcp --transport streamable --list
+mcp2cli --mcp https://mcp.firecrawl.dev/v2/mcp --transport streamable \
+  firecrawl-search --query "mcp2cli" --limit 3 --objective "Find mcp2cli docs"
+
+# Authenticated Firecrawl Alexandria lookup (FIRECRAWL_AUTHORIZATION="Bearer fc-...")
+mcp2cli --mcp https://mcp.firecrawl.dev/v2/mcp --transport streamable \
+  --auth-header "Authorization:env:FIRECRAWL_AUTHORIZATION" \
+  alexandria-library-search --command "ls /library" \
+  --objective "List available Firecrawl Alexandria data categories"
+```
+
 ### GraphQL
 
 ```bash

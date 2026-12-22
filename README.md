@@ -81,6 +81,24 @@ mcp2cli --mcp https://mcp.example.com/sse --search "task"
 
 `--search` implies `--list` and works across all modes (`--mcp`, `--spec`, `--graphql`, `--mcp-stdio`).
 
+#### Streamable HTTP example (Firecrawl MCP)
+
+You can try Streamable HTTP against the hosted [Firecrawl](https://www.firecrawl.dev/?utm_source=mcp2cli&utm_medium=integration) MCP endpoint (`https://mcp.firecrawl.dev/v2/mcp`). Keyless requests work within a daily per-IP limit for search, scrape, and parse, and adding an API key unlocks [Firecrawl Alexandria](https://alexandria.firecrawl.dev/?utm_source=mcp2cli&utm_medium=integration) data providers:
+
+```bash
+# Discover tools and run a web search (keyless)
+mcp2cli --mcp https://mcp.firecrawl.dev/v2/mcp --transport streamable --list
+mcp2cli --mcp https://mcp.firecrawl.dev/v2/mcp --transport streamable \
+  firecrawl-search --query "mcp2cli" --limit 3 --objective "Find mcp2cli docs"
+
+# Authenticated session: browse Firecrawl Alexandria data providers
+# (set FIRECRAWL_AUTHORIZATION="Bearer fc-..." in your environment)
+mcp2cli --mcp https://mcp.firecrawl.dev/v2/mcp --transport streamable \
+  --auth-header "Authorization:env:FIRECRAWL_AUTHORIZATION" \
+  alexandria-library-search --command "ls /library" \
+  --objective "List available Firecrawl Alexandria data categories"
+```
+
 ### OAuth authentication
 
 APIs that require OAuth are supported out of the box — across MCP, OpenAPI, and GraphQL modes.
