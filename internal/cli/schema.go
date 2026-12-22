@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -166,10 +167,19 @@ func kindOf(s object) string {
 		return k
 	}
 	if types, ok := s["type"].([]any); ok {
+		var concrete []string
 		for _, v := range types {
 			if k, ok := v.(string); ok && k != "null" {
-				return k
+				concrete = append(concrete, k)
 			}
+		}
+		if len(concrete) == 1 {
+			return concrete[0]
+		}
+		// Both are numbers, so a string would not satisfy the schema.
+		if slices.Contains(concrete, "integer") && slices.Contains(concrete, "number") &&
+			!slices.ContainsFunc(concrete, func(k string) bool { return k != "integer" && k != "number" }) {
+			return "number"
 		}
 	}
 	if choices, ok := s["enum"].([]any); ok && len(choices) > 0 {
@@ -433,6 +443,15 @@ func arguments(params []parameter, args []string) (object, error) {
 				if number && apiEqual(c, value) || reflect.DeepEqual(c, value) {
 					allowed = true
 					break
+				}
+			}
+			// A mixed-type enum leaves the flag a string: match its numbers as typed.
+			if !allowed && p.kind == "" {
+				for _, c := range p.Choices {
+					if n, ok := c.(json.Number); ok && value == n.String() {
+						value, allowed = n, true
+						break
+					}
 				}
 			}
 			if !allowed {

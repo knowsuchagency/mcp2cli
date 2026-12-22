@@ -85,3 +85,59 @@ func TestNumberEnumComparesByValue(t *testing.T) {
 		t.Fatal("--ratio 2 should be rejected")
 	}
 }
+
+func TestMultiTypeParameterIsStringFlag(t *testing.T) {
+	tool := tool{InputSchema: json.RawMessage(`{
+ "properties":{
+  "id":{"type":["integer","string"]},
+  "flag":{"type":["boolean","string"]},
+  "count":{"type":["integer","null"]}
+ }}`)}
+	params, err := tool.parameters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, err := arguments(params, []string{"--id", "abc", "--flag", "maybe", "--count", "3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != `{"count":3,"flag":"maybe","id":"abc"}` {
+		t.Fatalf("wrong arguments: %s", b)
+	}
+}
+
+// A mix that admits no string must not turn into one, and number choices in a
+// mixed enum stay selectable.
+func TestMultiTypeParameterKeepsNumbers(t *testing.T) {
+	tool := tool{InputSchema: json.RawMessage(`{"properties":{
+		"size":{"type":["integer","number"]},
+		"mode":{"type":["integer","string"],"enum":[1,2,"auto"]}
+	}}`)}
+	params, err := tool.parameters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ size, mode, want string }{
+		{"3", "1", `{"mode":1,"size":3}`},
+		{"1.5", "auto", `{"mode":"auto","size":1.5}`},
+	} {
+		values, err := arguments(params, []string{"--size", c.size, "--mode", c.mode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(b) != c.want {
+			t.Fatalf("got %s, want %s", b, c.want)
+		}
+	}
+	if _, err := arguments(params, []string{"--mode", "3"}); err == nil {
+		t.Fatal("--mode 3 should be rejected")
+	}
+}
