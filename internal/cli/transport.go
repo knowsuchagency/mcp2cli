@@ -25,6 +25,8 @@ const (
 
 	codeMethodNotFound             = -32601
 	codeUnsupportedProtocolVersion = -32022
+	codeHeaderMismatch             = -32020
+	codeInvalidParams              = -32602
 )
 
 var legacyProtocols = []string{protocol, "2025-06-18", "2025-03-26", "2024-11-05"}
@@ -123,6 +125,7 @@ type mcpConnection struct {
 	mu     sync.Mutex // One outstanding client request; server requests are independent.
 	id     int
 	modern bool
+	params map[string][]paramHeader // By tool name, from tools/list.
 }
 
 func connectMCP(ctx context.Context, o options) (mcpClient, error) {
@@ -216,9 +219,10 @@ func (c *mcpConnection) negotiate(ctx context.Context, hasRoots bool) error {
 			data.Supported = supported
 		}
 		return c.choose(ctx, hasRoots, data.Supported)
-	case codeMethodNotFound:
-		// A 2026-07-28 server may dispatch initialize before it checks the
-		// version. If it cannot discover either, it is some other server.
+	case codeMethodNotFound, codeInvalidParams, codeHeaderMismatch:
+		// A 2026-07-28 server may dispatch initialize, or miss its _meta or
+		// headers, before it checks the version. If it cannot discover either,
+		// it is some other server.
 		supported, discoverErr := c.discover(ctx)
 		if discoverErr != nil {
 			return err
@@ -332,6 +336,20 @@ func (c *mcpConnection) envelope(params any) (object, error) {
 func (c *mcpConnection) rpc(ctx context.Context, method string, params, out any) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	err := c.call(ctx, method, params, out)
+	// A stale or missing tool list means missing Mcp-Param-* headers. The server
+	// rejected the call before running it, so list the tools and try once more.
+	var refused *rpcError
+	if h, ok := c.mcpWire.(*mcpHTTP); ok && h.modern && method == "tools/call" && errors.As(err, &refused) && refused.Code == codeHeaderMismatch {
+		if _, listErr := discoverTools(ctx, lockedClient{c}); listErr == nil {
+			err = c.call(ctx, method, params, out)
+		}
+	}
+	return err
+}
+
+// call sends one request. The caller holds c.mu.
+func (c *mcpConnection) call(ctx context.Context, method string, params, out any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -342,6 +360,12 @@ func (c *mcpConnection) rpc(ctx context.Context, method string, params, out any)
 			return err
 		}
 		params = p
+		if h, ok := c.mcpWire.(*mcpHTTP); ok {
+			h.params = nil
+			if name, _ := p["name"].(string); method == "tools/call" {
+				h.params = paramValues(c.params[name], p["arguments"])
+			}
+		}
 	}
 	if params != nil {
 		msg["params"] = params
@@ -368,8 +392,18 @@ func (c *mcpConnection) rpc(ctx context.Context, method string, params, out any)
 	}
 	if c.modern {
 		var kind struct{ ResultType string }
-		if json.Unmarshal(result, &kind) == nil && kind.ResultType == "input_required" {
-			return fmt.Errorf("%s: the server asked for more input (input_required), which mcp2cli does not support yet", method)
+		if json.Unmarshal(result, &kind) == nil {
+			// An absent type means complete; an unrecognized one is invalid.
+			switch kind.ResultType {
+			case "", "complete":
+			case "input_required":
+				return fmt.Errorf("%s: the server asked for more input (input_required), which mcp2cli does not support yet", method)
+			default:
+				return fmt.Errorf("%s: unrecognized resultType %q", method, kind.ResultType)
+			}
+		}
+		if _, ok := c.mcpWire.(*mcpHTTP); ok && method == "tools/list" {
+			result = c.recordParamHeaders(result)
 		}
 	}
 	decoder := json.NewDecoder(bytes.NewReader(result))

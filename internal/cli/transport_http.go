@@ -24,6 +24,7 @@ type mcpHTTP struct {
 	callbacks mcpCallbacks
 	legacy    *mcpInbox
 	modern    bool
+	params    map[string]string // Mcp-Param-* values of the request being sent.
 }
 
 func startMCPHTTP(ctx context.Context, o options, roots []object, legacy bool) (*mcpHTTP, error) {
@@ -67,6 +68,9 @@ func (h *mcpHTTP) request(ctx context.Context, method string, data []byte) (*htt
 		req.Header.Set("Content-Type", "application/json")
 		if h.modern {
 			setModernHeaders(req.Header, data)
+			for name, value := range h.params {
+				req.Header.Set("Mcp-Param-"+name, encodeHeaderValue(value))
+			}
 		}
 	}
 	client := h.client

@@ -72,6 +72,8 @@ mcp2cli --mcp https://mcp.example.com/sse --transport sse --list
 # A server that only speaks MCP 2026-07-28 works with the default --protocol auto.
 # Pin it to skip the initialize attempt:
 mcp2cli --mcp https://mcp.example.com/mcp --protocol 2026-07-28 --list
+# Over 2026-07-28, arguments a tool marks with x-mcp-header are also sent as
+# Mcp-Param-* headers.
 
 # Search tools by name or description (case-insensitive substring match)
 mcp2cli --mcp https://mcp.example.com/sse --search "task"
