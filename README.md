@@ -81,6 +81,16 @@ mcp2cli --mcp https://mcp.example.com/sse --search "task"
 
 `--search` implies `--list` and works across all modes (`--mcp`, `--spec`, `--graphql`, `--mcp-stdio`).
 
+#### Try it against a live server
+
+[Firecrawl's hosted MCP server](https://docs.firecrawl.dev/mcp-server) speaks Streamable HTTP and offers search, scrape and parse without an API key, within a daily per-IP limit. It is a third-party service, so your queries are sent to Firecrawl.
+
+```bash
+mcp2cli --mcp https://mcp.firecrawl.dev/v2/mcp --transport streamable --list
+mcp2cli --mcp https://mcp.firecrawl.dev/v2/mcp --transport streamable \
+  firecrawl-search --query "mcp2cli" --limit 3 --objective "Find mcp2cli docs"
+```
+
 ### OAuth authentication
 
 APIs that require OAuth are supported out of the box — across MCP, OpenAPI, and GraphQL modes.
