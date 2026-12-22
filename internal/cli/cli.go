@@ -19,7 +19,7 @@ import (
 var version = "4.2.0"
 
 type options struct {
-	endpoint, transport, search, order, schema                                                string
+	endpoint, transport, protocol, search, order, schema                                      string
 	spec, baseURL, graphql, stdio, fields, cacheKey                                           string
 	sessionName, sessionStart, sessionStop, readResource, getPrompt, complete                 string
 	oauthID, oauthSecret, oauthName, oauthScope, oauthRedirect, oauthFlow                     string
@@ -56,6 +56,7 @@ func (o *options) flags() *flag.FlagSet {
 	fs.StringVar(&o.endpoint, "mcp", "", "MCP HTTP `URL` or env:NAME")
 	fs.StringVar(&o.stdio, "mcp-stdio", "", "MCP stdio `COMMAND`")
 	fs.StringVar(&o.transport, "transport", "auto", "MCP HTTP transport: auto, streamable, sse")
+	fs.StringVar(&o.protocol, "protocol", "auto", "MCP protocol: auto, legacy, 2026-07-28")
 	multi(&o.auth, "auth-header", "HTTP `NAME:VALUE` (repeatable; supports env:NAME or file:PATH)")
 	multi(&o.env, "env", "Stdio `KEY=VALUE` (repeatable)")
 	multi(&o.roots, "root", "Expose a filesystem `PATH|FILE_URI` (repeatable)")
@@ -151,6 +152,12 @@ func parseOptions(args []string) (options, []string, error) {
 	}
 	if !slices.Contains([]string{"auto", "streamable", "sse"}, o.transport) {
 		return o, nil, usageError("invalid --transport: choose auto, streamable or sse")
+	}
+	if !slices.Contains([]string{"auto", "legacy", modernProtocol}, o.protocol) {
+		return o, nil, usageError("invalid --protocol: choose auto, legacy or " + modernProtocol)
+	}
+	if o.protocol == modernProtocol && o.transport == "sse" {
+		return o, nil, usageError("--protocol " + modernProtocol + " needs streamable HTTP, not --transport sse")
 	}
 	if !slices.Contains([]string{"", "usage", "recent", "default", "alpha"}, o.order) {
 		return o, nil, usageError("invalid --sort: choose usage, recent, default or alpha")

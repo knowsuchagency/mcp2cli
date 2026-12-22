@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import time
 
 SERVER_NAME = "test-server"
@@ -357,8 +358,62 @@ def _result(method: str, params: dict) -> dict:
     raise _Error(f"Method not found: {method}", METHOD_NOT_FOUND)
 
 
+MODERN_PROTOCOL = "2026-07-28"
+UNSUPPORTED_PROTOCOL_VERSION = -32022
+HEADER_MISMATCH = -32020
+
+
+def modern() -> bool:
+    return os.environ.get("MCP_FIXTURE_PROTOCOL") == MODERN_PROTOCOL
+
+
+def _handle_modern(message: dict) -> dict | None:
+    if "id" not in message:
+        return None
+    method = message.get("method", "")
+    params = message.get("params") or {}
+    meta = params.get("_meta") or {}
+    version = meta.get("io.modelcontextprotocol/protocolVersion")
+    if method == "initialize" and os.environ.get("MCP_FIXTURE_REFUSAL") == "method-not-found":
+        return {
+            "jsonrpc": "2.0",
+            "id": message["id"],
+            "error": {"code": METHOD_NOT_FOUND, "message": "Method not found: initialize"},
+        }
+    if method == "initialize" or version != MODERN_PROTOCOL:
+        return {
+            "jsonrpc": "2.0",
+            "id": message["id"],
+            "error": {
+                "code": UNSUPPORTED_PROTOCOL_VERSION,
+                "message": "Unsupported protocol version",
+                "data": {"supported": [MODERN_PROTOCOL], "requested": version or params.get("protocolVersion")},
+            },
+        }
+    if method == "tools/call" and params.get("name") == "deploy":
+        result = {
+            "resultType": "input_required",
+            "inputRequests": {"confirm": {"method": "elicitation/create", "params": {"message": "Deploy?"}}},
+        }
+        return {"jsonrpc": "2.0", "id": message["id"], "result": result}
+    if method == "server/discover":
+        result = {
+            "supportedVersions": [MODERN_PROTOCOL],
+            "capabilities": {"tools": {}, "resources": {}, "prompts": {}, "completions": {}},
+            "serverInfo": {"name": SERVER_NAME, "version": "1.0.0"},
+        }
+    else:
+        try:
+            result = _result(method, params)
+        except _Error as exc:
+            return {"jsonrpc": "2.0", "id": message["id"], "error": {"code": exc.code, "message": exc.message}}
+    return {"jsonrpc": "2.0", "id": message["id"], "result": {"resultType": "complete", **result}}
+
+
 def handle(message: dict) -> dict | None:
     """Answer one JSON-RPC message. Returns None for notifications."""
+    if modern():
+        return _handle_modern(message)
     method = message.get("method", "")
     if "id" not in message:
         return None  # notification, e.g. notifications/initialized

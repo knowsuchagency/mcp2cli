@@ -10,12 +10,36 @@ here keeps us honest about whether the client actually needs the GET handshake.
 Prints `PORT=<n>` on stdout once bound, so the test fixture can find it.
 """
 
+import base64
 import json
 import socket
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from _mcp_fixture import handle
+from _mcp_fixture import HEADER_MISMATCH, MODERN_PROTOCOL, UNSUPPORTED_PROTOCOL_VERSION, handle, modern
+
+NAME_PARAMS = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
+
+
+def _decode_header(value: str) -> str:
+    if value.startswith("=?base64?") and value.endswith("?="):
+        return base64.b64decode(value[9:-2]).decode()
+    return value
+
+
+def _header_mismatch(headers, message: dict) -> str | None:
+    if message.get("method") == "initialize":
+        return None
+    if headers.get("Mcp-Session-Id"):
+        return "Mcp-Session-Id"
+    if headers.get("MCP-Protocol-Version") != MODERN_PROTOCOL:
+        return "MCP-Protocol-Version"
+    if headers.get("Mcp-Method") != message.get("method"):
+        return "Mcp-Method"
+    field = NAME_PARAMS.get(message.get("method"))
+    if field and _decode_header(headers.get("Mcp-Name", "")) != (message.get("params") or {}).get(field):
+        return "Mcp-Name"
+    return None
 
 ENDPOINT = "/mcp"
 
@@ -45,6 +69,18 @@ class Handler(BaseHTTPRequestHandler):
             message = json.loads(self.rfile.read(length) or b"{}")
         except json.JSONDecodeError:
             self._send(400)
+            return
+
+        if modern() and isinstance(message, dict) and "id" in message:
+            mismatch = _header_mismatch(self.headers, message)
+            if mismatch:
+                error = {"code": HEADER_MISMATCH, "message": f"Header mismatch: {mismatch}"}
+                body = {"jsonrpc": "2.0", "id": message["id"], "error": error}
+                self._send(400, json.dumps(body).encode(), "application/json")
+                return
+            response = handle(message)
+            refused = (response.get("error") or {}).get("code") == UNSUPPORTED_PROTOCOL_VERSION
+            self._send(400 if refused else 200, json.dumps(response).encode(), "application/json")
             return
 
         # A batch is a JSON array; a single message is an object.

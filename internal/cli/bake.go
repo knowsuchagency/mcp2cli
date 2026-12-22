@@ -80,6 +80,7 @@ func expandBaked(args []string) ([]string, object, error) {
 		argv = append(argv, "--cache-ttl", strconv.FormatFloat(ttl, 'f', -1, 64))
 	}
 	add("transport", "auto")
+	add("protocol", "auto")
 	if cfg["oauth"] == true {
 		argv = append(argv, "--oauth")
 	}
@@ -313,6 +314,7 @@ func registerBakeFlags(fs *flag.FlagSet, cfg object, create bool, force *bool) {
 	text("base_url", "API base URL")
 	text("description", "Description for the baked tool")
 	text("transport", "MCP transport: auto, sse, streamable", "auto", "sse", "streamable")
+	text("protocol", "MCP protocol: auto, legacy, 2026-07-28", "auto", "legacy", modernProtocol)
 	fs.Func("cache-ttl", "Cache TTL in seconds", func(value string) error {
 		ttl, err := strconv.Atoi(value)
 		if err != nil {

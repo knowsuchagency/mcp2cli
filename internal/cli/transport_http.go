@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,8 @@ type mcpHTTP struct {
 	headers   http.Header
 	callbacks mcpCallbacks
 	legacy    *mcpInbox
+	modern    bool
+	params    map[string]string // Mcp-Param-* values of the request being sent.
 }
 
 func startMCPHTTP(ctx context.Context, o options, roots []object, legacy bool) (*mcpHTTP, error) {
@@ -32,7 +35,7 @@ func startMCPHTTP(ctx context.Context, o options, roots []object, legacy bool) (
 	if err := o.setHeaders(req); err != nil {
 		return nil, err
 	}
-	for _, key := range []string{"Host", "Content-Length", "Transfer-Encoding", "Mcp-Protocol-Version", "Mcp-Session-Id", "Content-Type", "Accept"} {
+	for _, key := range []string{"Host", "Content-Length", "Transfer-Encoding", "Mcp-Protocol-Version", "Mcp-Session-Id", "Mcp-Method", "Mcp-Name", "Content-Type", "Accept"} {
 		if req.Header.Values(key) != nil {
 			return nil, errors.New("invalid or reserved auth header")
 		}
@@ -63,6 +66,12 @@ func (h *mcpHTTP) request(ctx context.Context, method string, data []byte) (*htt
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	if data != nil {
 		req.Header.Set("Content-Type", "application/json")
+		if h.modern {
+			setModernHeaders(req.Header, data)
+			for name, value := range h.params {
+				req.Header.Set("Mcp-Param-"+name, encodeHeaderValue(value))
+			}
+		}
 	}
 	client := h.client
 	if method == http.MethodGet {
@@ -86,7 +95,7 @@ func (h *mcpHTTP) request(ctx context.Context, method string, data []byte) (*htt
 		return nil, errors.New("HTTP request failed")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		resp.Body.Close()
+		defer resp.Body.Close()
 		if resp.StatusCode == 401 || resp.StatusCode == 403 {
 			err := fmt.Errorf("HTTP %d — the server rejected the request; pass credentials with --auth-header 'Name:Value' or use the --oauth-* options", resp.StatusCode)
 			if _, ok := client.Transport.(*oauthRoundTripper); ok && resp.Request != nil && strings.HasPrefix(resp.Request.Header.Get("Authorization"), "Bearer ") {
@@ -94,9 +103,51 @@ func (h *mcpHTTP) request(ctx context.Context, method string, data []byte) (*htt
 			}
 			return nil, err
 		}
+		if typ, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); typ == "application/json" && resp.StatusCode < 500 {
+			var msg mcpMessage
+			if body, err := readBounded(resp.Body); err == nil && json.Unmarshal(body, &msg) == nil && msg.Error != nil {
+				return nil, fmt.Errorf("HTTP %d: %w", resp.StatusCode, msg.Error)
+			}
+		}
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return resp, nil
+}
+
+func isInitialize(data []byte) bool {
+	var msg struct{ Method string }
+	return json.Unmarshal(data, &msg) == nil && msg.Method == "initialize"
+}
+
+var mcpNameParam = map[string]string{"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
+
+func setModernHeaders(header http.Header, data []byte) {
+	var msg struct {
+		ID     json.RawMessage
+		Method string
+		Params map[string]json.RawMessage
+	}
+	if json.Unmarshal(data, &msg) != nil || msg.Method == "" {
+		return // A reply to a server request, not a request of ours.
+	}
+	header.Set("Mcp-Protocol-Version", modernProtocol)
+	header.Set("Mcp-Method", msg.Method)
+	var name string
+	if field, ok := mcpNameParam[msg.Method]; ok && json.Unmarshal(msg.Params[field], &name) == nil {
+		header.Set("Mcp-Name", encodeHeaderValue(name))
+	}
+}
+
+// A value that already looks like the sentinel is encoded too, or the server would decode it.
+func encodeHeaderValue(s string) string {
+	plain := s != "" && s == strings.TrimSpace(s) && !(strings.HasPrefix(s, "=?base64?") && strings.HasSuffix(s, "?="))
+	for i := 0; plain && i < len(s); i++ {
+		plain = s[i] == '\t' || s[i] >= 0x20 && s[i] <= 0x7e
+	}
+	if plain {
+		return s
+	}
+	return "=?base64?" + base64.StdEncoding.EncodeToString([]byte(s)) + "?="
 }
 
 func (h *mcpHTTP) close() {
@@ -133,7 +184,7 @@ func (h *mcpHTTP) exchange(ctx context.Context, data []byte, id int) (json.RawMe
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if id == 1 {
+	if !h.modern && isInitialize(data) {
 		if sessionID := resp.Header.Get("Mcp-Session-Id"); sessionID != "" {
 			h.headers.Set("Mcp-Session-Id", sessionID)
 		}
