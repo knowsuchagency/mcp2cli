@@ -69,3 +69,19 @@ func TestAliasReservesExistingSuffix(t *testing.T) {
 		t.Fatalf("unstable aliases: %v", tools)
 	}
 }
+
+func TestNumberEnumComparesByValue(t *testing.T) {
+	tool := tool{InputSchema: json.RawMessage(`{"properties":{"ratio":{"type":"number","enum":[0.5,1.0]}}}`)}
+	params, err := tool.parameters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range []string{"1", "1.0", "0.5"} {
+		if _, err := arguments(params, []string{"--ratio", in}); err != nil {
+			t.Fatalf("--ratio %s: %v", in, err)
+		}
+	}
+	if _, err := arguments(params, []string{"--ratio", "2"}); err == nil {
+		t.Fatal("--ratio 2 should be rejected")
+	}
+}
