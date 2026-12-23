@@ -197,6 +197,17 @@ func (o options) output(result object) error {
 	var parts []string
 	for _, b := range blocks {
 		block, _ := b.(object)
+		// An embedded resource nests its text, or its base64 blob, one level down.
+		// With neither, name it by its URI rather than dropping it silently.
+		if resource, ok := block["resource"].(object); ok {
+			for _, key := range []string{"text", "blob", "uri"} {
+				if body, ok := resource[key].(string); ok {
+					parts = append(parts, body)
+					break
+				}
+			}
+			continue
+		}
 		if text, ok := block["text"].(string); ok {
 			parts = append(parts, text)
 		} else if data, ok := block["data"].(string); ok {

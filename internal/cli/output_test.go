@@ -66,3 +66,35 @@ func TestPipedTextResultKeepsBytes(t *testing.T) {
 		t.Fatalf("piped result changed: %q", out)
 	}
 }
+
+func TestEmbeddedResourceContentIsPrinted(t *testing.T) {
+	result := object{"content": []any{
+		object{"type": "text", "text": "downloaded"},
+		object{"type": "resource", "resource": object{"uri": "repo://a/README.md", "mimeType": "text/plain", "text": "# Title"}},
+		object{"type": "resource", "resource": object{"uri": "repo://a/logo.png", "mimeType": "image/png", "blob": "iVBORw0="}},
+	}}
+	out := captureStdout(t, func() {
+		if err := (options{}).output(result); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if want := "downloaded\n# Title\niVBORw0=\n"; out != want {
+		t.Fatalf("output = %q, want %q", out, want)
+	}
+}
+
+func TestEmbeddedResourceEdgeCases(t *testing.T) {
+	result := object{"content": []any{
+		object{"type": "resource", "resource": object{"uri": "repo://a/empty", "text": ""}},
+		object{"type": "resource", "resource": object{"uri": "repo://a/bare"}},
+		object{"type": "resource_link", "uri": "repo://a/linked", "name": "linked"},
+	}}
+	out := captureStdout(t, func() {
+		if err := (options{}).output(result); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if want := "\nrepo://a/bare\nlinked: repo://a/linked\n"; out != want {
+		t.Fatalf("output = %q, want %q", out, want)
+	}
+}
