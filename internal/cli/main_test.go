@@ -141,3 +141,104 @@ func TestMultiTypeParameterKeepsNumbers(t *testing.T) {
 		t.Fatal("--mode 3 should be rejected")
 	}
 }
+
+func TestNullableParametersEmitJSONNull(t *testing.T) {
+	tool := tool{InputSchema: json.RawMessage(`{"properties":{
+		"x":{"anyOf":[{"type":"string","maxLength":120},{"type":"null"}]},
+		"count":{"type":["integer","null"]},
+		"label":{"type":"string"},
+		"tag":{"nullable":true,"type":"string"},
+		"tier":{"anyOf":[{"type":"string","const":"a"},{"type":"string","const":"b"},{"type":"null"}]}
+	},"required":["x"]}`)}
+	params, err := tool.parameters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, err := arguments(params, []string{"--x", "null", "--count", "null", "--label", "null", "--tag", "null", "--tier", "null"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"count":null,"label":"null","tag":null,"tier":null,"x":null}`
+	if string(b) != want {
+		t.Fatalf("got %s, want %s", b, want)
+	}
+	if _, err := arguments(params, []string{"--x", "@alice", "--tier", "a"}); err != nil {
+		t.Fatalf("valid non-null values rejected: %v", err)
+	}
+	if _, err := arguments(params, []string{"--x", "@alice", "--tier", "c"}); err == nil {
+		t.Fatal("--tier c should be rejected")
+	}
+}
+
+func TestConstAndConstUnionChoices(t *testing.T) {
+	tool := tool{InputSchema: json.RawMessage(`{"properties":{
+		"games":{"anyOf":[{"type":"number","const":1},{"type":"number","const":2}]},
+		"side":{"anyOf":[{"type":"number","const":0},{"type":"number","const":1}]},
+		"pool":{"type":"string","const":"bench-public"},
+		"untyped":{"const":2}
+	}}`)}
+	params, err := tool.parameters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(params[0].Choices) != 2 || len(params[1].Choices) != 2 || len(params[2].Choices) != 1 || len(params[3].Choices) != 1 {
+		t.Fatalf("unexpected choices: %#v", params)
+	}
+	values, err := arguments(params, []string{"--games", "2", "--side", "0", "--pool", "bench-public", "--untyped", "2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"games":2,"pool":"bench-public","side":0,"untyped":2}`
+	if string(b) != want {
+		t.Fatalf("got %s, want %s", b, want)
+	}
+	for _, bad := range [][]string{
+		{"--games", "3"},
+		{"--side", "2"},
+		{"--pool", "other"},
+		{"--untyped", "3"},
+	} {
+		if _, err := arguments(params, bad); err == nil {
+			t.Fatalf("%v should be rejected", bad)
+		}
+	}
+}
+
+func TestNullableAndConstEdges(t *testing.T) {
+	tool := tool{InputSchema: json.RawMessage(`{"properties":{
+		"cnull":{"anyOf":[{"const":"a"},{"const":null}]},
+		"bools":{"anyOf":[{"const":true},{"const":false}]},
+		"word":{"anyOf":[{"type":"string","enum":["null","all"]},{"type":"null"}]},
+		"wrapped":{"allOf":[{"$ref":"#/$defs/maybe"}]},
+		"sibling":{"$ref":"#/$defs/text","nullable":true},
+		"loop":{"$ref":"#/$defs/loop"}
+	},"$defs":{
+		"text":{"type":"string"},
+		"maybe":{"anyOf":[{"type":"string"},{"type":"null"}]},
+		"loop":{"anyOf":[{"$ref":"#/$defs/loop"},{"$ref":"#/$defs/loop"},{"$ref":"#/$defs/loop"},{"$ref":"#/$defs/loop"},{"$ref":"#/$defs/loop"},{"$ref":"#/$defs/loop"},{"$ref":"#/$defs/loop"},{"$ref":"#/$defs/loop"},{"$ref":"#/$defs/loop"},{"$ref":"#/$defs/loop"}]}
+	}}`)}
+	params, err := tool.parameters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, err := arguments(params, []string{"--cnull", "null", "--bools", "true", "--word", "null", "--wrapped", "null", "--sibling", "null", "--loop", "null"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"bools":true,"cnull":null,"loop":"null","sibling":null,"word":"null","wrapped":null}`
+	if string(b) != want {
+		t.Fatalf("got %s, want %s", b, want)
+	}
+}
