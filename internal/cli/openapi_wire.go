@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -19,6 +21,21 @@ func apiAtom(value any) string {
 	default:
 		return fmt.Sprint(v)
 	}
+}
+
+// apiJSONText returns the JSON for a flag value. Without a type to go by, text
+// that already is JSON is kept as written.
+func apiJSONText(value any, kind string) (string, error) {
+	if text, ok := value.(string); ok {
+		if kind == "object" {
+			return "", errors.New("expected JSON object")
+		}
+		if kind == "" && json.Valid([]byte(text)) {
+			return text, nil
+		}
+	}
+	data, err := apiEncode(value)
+	return string(data), err
 }
 
 func apiQuote(text string) string { return strings.ReplaceAll(url.QueryEscape(text), "+", "%20") }

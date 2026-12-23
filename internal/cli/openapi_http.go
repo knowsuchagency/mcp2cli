@@ -110,6 +110,11 @@ func (c apiCommand) execute(o options, base string, args []string) error {
 			continue
 		}
 		style := c.styles[i]
+		if style.style == apiJSONStyle {
+			if v, err = apiJSONText(v, p.kind); err != nil {
+				return usageError("argument --%s: %s", p.Name, err)
+			}
+		}
 		switch p.Location {
 		case "path":
 			path = strings.ReplaceAll(path, "{"+p.key+"}", apiSimple(p.key, v, style, true))
