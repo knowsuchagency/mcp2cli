@@ -32,6 +32,7 @@ type apiOperation struct {
 	name, method, path string
 	shared             []any
 	details            *apiObject
+	servers            []any // The operation's own, else those of its path.
 }
 
 func apiOperations(root *apiObject) []apiOperation {
@@ -59,7 +60,11 @@ func apiOperations(root *apiObject) []apiOperation {
 				}
 			}
 			natural[name] = true
-			ops = append(ops, apiOperation{name, method, path, item.array("parameters"), op})
+			servers := op.array("servers")
+			if len(servers) == 0 {
+				servers = item.array("servers")
+			}
+			ops = append(ops, apiOperation{name, method, path, item.array("parameters"), op, servers})
 		}
 	}
 	used := map[string]bool{}
@@ -372,15 +377,20 @@ func (op apiOperation) command(root *apiObject) apiCommand {
 
 var apiServerVariable = regexp.MustCompile(`\{([^{}]+)\}`)
 
-func apiBaseURL(o options, root *apiObject) (string, error) {
+// apiBaseURL uses servers, which the operation or its path declares, in place of
+// the document's own list.
+func apiBaseURL(o options, root *apiObject, servers []any) (string, error) {
 	if o.baseURL != "" {
 		return o.baseURL, nil
+	}
+	if len(servers) == 0 {
+		servers = root.array("servers")
 	}
 	source, _ := url.Parse(o.spec)
 	var base string
 	if isSwagger2(root) {
 		base = swaggerServer(root, source)
-	} else if servers := root.array("servers"); len(servers) > 0 {
+	} else if len(servers) > 0 {
 		server := asAPI(servers[0])
 		vars := server.child("variables")
 		var err error
@@ -424,16 +434,9 @@ func runOpenAPI(o options, args []string) error {
 	}
 	resolveAPIRefs(root)
 	list := o.list || o.search != ""
-	var base string
-	if !list {
-		if len(args) == 0 {
-			o.usage()
-			return errors.New("Use --list to see all available commands.")
-		}
-		base, err = apiBaseURL(o, root)
-		if err != nil {
-			return err
-		}
+	if !list && len(args) == 0 {
+		o.usage()
+		return errors.New("Use --list to see all available commands.")
 	}
 	rows := []object{}
 	for _, op := range apiOperations(root) {
@@ -448,6 +451,10 @@ func runOpenAPI(o options, args []string) error {
 		if slices.Contains(args[1:], "--help") || slices.Contains(args[1:], "-h") {
 			o.help(tool{alias: cmd.name, Description: cmd.desc}, cmd.params, cmd.hasBody)
 			return nil
+		}
+		base, err := apiBaseURL(o, root, op.servers)
+		if err != nil {
+			return err
 		}
 		if err := cmd.execute(o, base, args[1:]); err != nil {
 			return err
