@@ -82,3 +82,19 @@ func TestEmbeddedResourceContentIsPrinted(t *testing.T) {
 		t.Fatalf("output = %q, want %q", out, want)
 	}
 }
+
+func TestEmbeddedResourceEdgeCases(t *testing.T) {
+	result := object{"content": []any{
+		object{"type": "resource", "resource": object{"uri": "repo://a/empty", "text": ""}},
+		object{"type": "resource", "resource": object{"uri": "repo://a/bare"}},
+		object{"type": "resource_link", "uri": "repo://a/linked", "name": "linked"},
+	}}
+	out := captureStdout(t, func() {
+		if err := (options{}).output(result); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if want := "\nrepo://a/bare\nlinked: repo://a/linked\n"; out != want {
+		t.Fatalf("output = %q, want %q", out, want)
+	}
+}
