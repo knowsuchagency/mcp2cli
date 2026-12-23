@@ -13,6 +13,8 @@ import (
 	"time"
 )
 
+// TypeRef follows ofType as deep as graphql-js's introspection query, so
+// wrapped types such as [[Float!]!]! still reach their named type.
 const graphqlIntrospection = `query IntrospectionQuery {
   __schema {
     queryType { name }
@@ -32,7 +34,17 @@ fragment TypeRef on __Type {
   kind name ofType {
     kind name ofType {
       kind name ofType {
-        kind name ofType { kind name }
+        kind name ofType {
+          kind name ofType {
+            kind name ofType {
+              kind name ofType {
+                kind name ofType {
+                  kind name ofType { kind name }
+                }
+              }
+            }
+          }
+        }
       }
     }
   }

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -70,6 +71,53 @@ func TestGraphQLSelectionAndVariables(t *testing.T) {
 	}
 	if got := cmds[1].document(types, nil, ""); got != "query { search { __typename } }" {
 		t.Errorf("union = %s", got)
+	}
+}
+
+func TestGraphQLIntrospectionReachesNestedLists(t *testing.T) {
+	// A server returns only as many ofType levels as the TypeRef fragment selects.
+	_, fragment, _ := strings.Cut(graphqlIntrospection, "fragment TypeRef")
+	depth := strings.Count(fragment, "ofType")
+	// [[T!]!]! as a server would return it for the introspection query.
+	matrix := func(ref graphqlRef) graphqlRef {
+		for _, kind := range []string{"NON_NULL", "LIST", "NON_NULL", "LIST", "NON_NULL"} {
+			inner := ref
+			ref = graphqlRef{Kind: kind, OfType: &inner}
+		}
+		level := &ref
+		for range depth {
+			if level.OfType == nil {
+				return ref
+			}
+			level = level.OfType
+		}
+		level.OfType = nil
+		return ref
+	}
+	float := graphqlRef{Kind: "SCALAR", Name: "Float"}
+	shape := graphqlRef{Kind: "OBJECT", Name: "Shape"}
+	s := graphqlSchema{Query: graphqlName{"Query"}, Types: []graphqlType{
+		{Name: "Query", Fields: []graphqlField{
+			{Name: "area", Type: float, Args: []graphqlArg{{Name: "polygon", Type: matrix(float)}}},
+			{Name: "shape", Type: shape},
+			{Name: "grid", Type: matrix(shape)},
+		}},
+		{Name: "Shape", Fields: []graphqlField{{Name: "name", Type: graphqlRef{Kind: "SCALAR", Name: "String"}}, {Name: "coords", Type: matrix(float)}}},
+	}}
+	types := s.index()
+	cmds := s.commands(types)
+	vars, err := arguments(cmds[0].parameters(types), []string{"--polygon", "[[0, 0], [2, 0], [2, 2]]"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cmds[0].document(types, vars, ""), "query($polygon: [[Float!]!]!) { area(polygon: $polygon)  }"; got != want {
+		t.Errorf("document = %s, want %s", got, want)
+	}
+	if got, want := cmds[1].document(types, nil, ""), "query { shape { name coords } }"; got != want {
+		t.Errorf("selection = %s, want %s", got, want)
+	}
+	if got, want := cmds[2].document(types, nil, ""), "query { grid { name coords } }"; got != want {
+		t.Errorf("list selection = %s, want %s", got, want)
 	}
 }
 
