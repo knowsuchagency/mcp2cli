@@ -214,6 +214,10 @@ mcp2cli --mcp-stdio "node server.js" --env API_KEY=sk-... --env DEBUG=1 \
   search --query "test"
 ```
 
+When a tool parameter's schema allows `null`, `--help` marks it `(or null)` and
+`--name null` sends JSON `null`, for example to clear a value. To send the text
+`"null"` instead, use `--req-json '{"name": "null"}'`.
+
 ### Raw tool definitions (`--schema`)
 
 `--list` shows a flattened view of each tool's parameters. When you

@@ -211,3 +211,34 @@ func TestConstAndConstUnionChoices(t *testing.T) {
 		}
 	}
 }
+
+func TestNullableAndConstEdges(t *testing.T) {
+	tool := tool{InputSchema: json.RawMessage(`{"properties":{
+		"cnull":{"anyOf":[{"const":"a"},{"const":null}]},
+		"bools":{"anyOf":[{"const":true},{"const":false}]},
+		"word":{"anyOf":[{"type":"string","enum":["null","all"]},{"type":"null"}]},
+		"wrapped":{"allOf":[{"$ref":"#/$defs/maybe"}]},
+		"sibling":{"$ref":"#/$defs/text","nullable":true},
+		"loop":{"$ref":"#/$defs/loop"}
+	},"$defs":{
+		"text":{"type":"string"},
+		"maybe":{"anyOf":[{"type":"string"},{"type":"null"}]},
+		"loop":{"anyOf":[{"$ref":"#/$defs/loop"},{"$ref":"#/$defs/loop"},{"$ref":"#/$defs/loop"},{"$ref":"#/$defs/loop"},{"$ref":"#/$defs/loop"},{"$ref":"#/$defs/loop"},{"$ref":"#/$defs/loop"},{"$ref":"#/$defs/loop"},{"$ref":"#/$defs/loop"},{"$ref":"#/$defs/loop"}]}
+	}}`)}
+	params, err := tool.parameters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, err := arguments(params, []string{"--cnull", "null", "--bools", "true", "--word", "null", "--wrapped", "null", "--sibling", "null", "--loop", "null"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"bools":true,"cnull":null,"loop":"null","sibling":null,"word":"null","wrapped":null}`
+	if string(b) != want {
+		t.Fatalf("got %s, want %s", b, want)
+	}
+}

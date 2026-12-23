@@ -248,8 +248,12 @@ func (o options) help(t tool, params []parameter, body bool) {
 			label += " (required)"
 		}
 		fmt.Printf("  %-35s %s", termSafe(label), termSafe(p.Description))
-		if len(p.Choices) > 0 {
-			fmt.Printf(" %s", termSafe(fmt.Sprint(p.Choices)))
+		choices := slices.DeleteFunc(slices.Clone(p.Choices), func(c any) bool { return c == nil })
+		if len(choices) > 0 {
+			fmt.Printf(" %s", termSafe(fmt.Sprint(choices)))
+		}
+		if p.Nullable {
+			fmt.Print(" (or null)")
 		}
 		fmt.Println()
 	}

@@ -253,6 +253,10 @@ echo '{"name": "Fido", "tag": "dog"}' | mcp2cli --spec ./spec.json create-pet --
 
 `--req-json` and `--stdin` are mutually exclusive.
 
+For MCP tools, when a parameter's schema allows `null`, `--help` marks it `(or
+null)` and `--name null` sends JSON `null`, for example to clear a value. To send
+the text `"null"` instead, use `--req-json '{"name": "null"}'`.
+
 ### Multipart file uploads
 
 When an OpenAPI spec declares `multipart/form-data` with `format: binary` fields, mcp2cli exposes them as file-path CLI arguments:

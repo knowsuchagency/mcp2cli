@@ -64,8 +64,8 @@ type parameter struct {
 	Description     string `json:"description"`
 	Location        string `json:"location"`
 	Choices         []any  `json:"choices,omitempty"`
+	Nullable        bool   `json:"nullable,omitempty"` // the value "null" sends JSON null
 	key, kind, item string
-	nullable        bool
 }
 
 func kebab(s string) string {
@@ -121,17 +121,23 @@ func decode(data []byte, out any) error {
 	return d.Decode(out)
 }
 
+// lookupRef follows a local "#/..." reference, or returns nil.
+func lookupRef(root object, ref string) object {
+	target := root
+	for _, key := range strings.Split(ref[2:], "/") {
+		key = strings.ReplaceAll(strings.ReplaceAll(key, "~1", "/"), "~0", "~")
+		target, _ = target[key].(object)
+	}
+	return target
+}
+
 // Only resolve the parts of JSON Schema used for CLI conversion. Never fetch
 // external references, and stop traversing recursive definitions.
 func resolveSchema(root, s object) object {
 	for range 16 {
 		ref, _ := s["$ref"].(string)
 		if strings.HasPrefix(ref, "#/") {
-			target := root
-			for _, key := range strings.Split(ref[2:], "/") {
-				key = strings.ReplaceAll(strings.ReplaceAll(key, "~1", "/"), "~0", "~")
-				target, _ = target[key].(object)
-			}
+			target := lookupRef(root, ref)
 			if target == nil {
 				return s
 			}
@@ -238,51 +244,39 @@ func kindOf(s object) string {
 	return ""
 }
 
-func isNullable(root, s object) bool {
-	return isNullableDepth(root, s, 0)
-}
-
-func isNullableDepth(root, s object, depth int) bool {
-	if s == nil || depth > 16 {
-		return false
+// isNullable reports whether s admits JSON null. It reads the source schema
+// because resolveSchema drops null branches. Each reference is followed once, so
+// recursive definitions end.
+func isNullable(root, s object, seen map[string]bool) bool {
+	if s["nullable"] == true || s["type"] == "null" {
+		return true
+	}
+	if c, ok := s["const"]; ok && c == nil {
+		return true
+	}
+	types, _ := s["type"].([]any)
+	enum, _ := s["enum"].([]any)
+	if slices.Contains(types, any("null")) || slices.Contains(enum, nil) {
+		return true
 	}
 	if ref, _ := s["$ref"].(string); strings.HasPrefix(ref, "#/") {
-		target := root
-		for _, key := range strings.Split(ref[2:], "/") {
-			key = strings.ReplaceAll(strings.ReplaceAll(key, "~1", "/"), "~0", "~")
-			target, _ = target[key].(object)
+		if seen[ref] {
+			return false
 		}
-		return isNullableDepth(root, target, depth+1)
+		seen[ref] = true
+		return isNullable(root, lookupRef(root, ref), seen)
 	}
-	if n, ok := s["nullable"].(bool); ok && n {
-		return true
+	branches, _ := s["anyOf"].([]any)
+	oneOf, _ := s["oneOf"].([]any)
+	branches = slices.Concat(branches, oneOf)
+	// A lone allOf member is a wrapper; several would all have to admit null.
+	if all, _ := s["allOf"].([]any); len(all) == 1 {
+		branches = append(branches, all[0])
 	}
-	if t, ok := s["type"].(string); ok && t == "null" {
-		return true
-	}
-	if types, ok := s["type"].([]any); ok {
-		for _, v := range types {
-			if k, ok := v.(string); ok && k == "null" {
-				return true
-			}
-		}
-	}
-	if enum, ok := s["enum"].([]any); ok {
-		for _, v := range enum {
-			if v == nil {
-				return true
-			}
-		}
-	}
-	for _, key := range []string{"anyOf", "oneOf"} {
-		branches, _ := s[key].([]any)
-		for _, v := range branches {
-			if b, ok := v.(object); ok && isNullableDepth(root, b, depth+1) {
-				return true
-			}
-		}
-	}
-	return false
+	return slices.ContainsFunc(branches, func(v any) bool {
+		b, _ := v.(object)
+		return isNullable(root, b, seen)
+	})
 }
 
 func choicesOf(root, s object) []any {
@@ -353,8 +347,10 @@ func (t tool) parameters() ([]parameter, error) {
 		source, _ := props[key].(object)
 		s := resolveSchema(root, source)
 		item, _ := s["items"].(object)
-		p := parameter{Name: name, key: key, kind: kindOf(s), item: kindOf(resolveSchema(root, item)), Location: "tool_input", Required: required[key], Type: "str", nullable: isNullable(root, source)}
+		p := parameter{Name: name, key: key, kind: kindOf(s), item: kindOf(resolveSchema(root, item)), Location: "tool_input", Required: required[key], Type: "str"}
 		p.Choices = choicesOf(root, s)
+		// A choice spelled "null" keeps the word for the string.
+		p.Nullable = isNullable(root, source, map[string]bool{}) && !slices.Contains(p.Choices, any("null"))
 		p.Description, _ = source["description"].(string)
 		if p.Description == "" {
 			p.Description, _ = s["description"].(string)
@@ -537,7 +533,7 @@ func arguments(params []parameter, args []string) (object, error) {
 			inline = "false"
 		}
 		var value any
-		if p.nullable && inline == "null" {
+		if p.Nullable && inline == "null" {
 			value = nil
 		} else {
 			var err error
@@ -554,12 +550,14 @@ func arguments(params []parameter, args []string) (object, error) {
 						break
 					}
 				}
-				// A mixed-type enum leaves the flag a string: match its numbers as typed.
+				// Mixed or untyped choices leave the flag a string: match numbers and booleans as typed.
 				if !allowed && p.kind == "" {
 					for _, c := range p.Choices {
-						if n, ok := c.(json.Number); ok && value == n.String() {
-							value, allowed = n, true
-							break
+						switch c.(type) {
+						case json.Number, bool:
+							if value == fmt.Sprint(c) {
+								value, allowed = c, true
+							}
 						}
 					}
 				}
