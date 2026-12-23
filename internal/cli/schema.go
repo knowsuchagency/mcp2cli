@@ -65,6 +65,7 @@ type parameter struct {
 	Location        string `json:"location"`
 	Choices         []any  `json:"choices,omitempty"`
 	key, kind, item string
+	nullable        bool
 }
 
 func kebab(s string) string {
@@ -220,7 +221,110 @@ func kindOf(s object) string {
 			return numeric
 		}
 	}
+	if c, ok := s["const"]; ok {
+		if n, ok := c.(json.Number); ok {
+			if strings.ContainsAny(n.String(), ".eE") {
+				return "number"
+			}
+			return "integer"
+		}
+		if _, ok := c.(bool); ok {
+			return "boolean"
+		}
+		if _, ok := c.(string); ok {
+			return "string"
+		}
+	}
 	return ""
+}
+
+func isNullable(root, s object) bool {
+	return isNullableDepth(root, s, 0)
+}
+
+func isNullableDepth(root, s object, depth int) bool {
+	if s == nil || depth > 16 {
+		return false
+	}
+	if ref, _ := s["$ref"].(string); strings.HasPrefix(ref, "#/") {
+		target := root
+		for _, key := range strings.Split(ref[2:], "/") {
+			key = strings.ReplaceAll(strings.ReplaceAll(key, "~1", "/"), "~0", "~")
+			target, _ = target[key].(object)
+		}
+		return isNullableDepth(root, target, depth+1)
+	}
+	if n, ok := s["nullable"].(bool); ok && n {
+		return true
+	}
+	if t, ok := s["type"].(string); ok && t == "null" {
+		return true
+	}
+	if types, ok := s["type"].([]any); ok {
+		for _, v := range types {
+			if k, ok := v.(string); ok && k == "null" {
+				return true
+			}
+		}
+	}
+	if enum, ok := s["enum"].([]any); ok {
+		for _, v := range enum {
+			if v == nil {
+				return true
+			}
+		}
+	}
+	for _, key := range []string{"anyOf", "oneOf"} {
+		branches, _ := s[key].([]any)
+		for _, v := range branches {
+			if b, ok := v.(object); ok && isNullableDepth(root, b, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func choicesOf(root, s object) []any {
+	if enum, ok := s["enum"].([]any); ok {
+		return enum
+	}
+	if c, ok := s["const"]; ok {
+		return []any{c}
+	}
+	for _, key := range []string{"anyOf", "oneOf"} {
+		branches, _ := s[key].([]any)
+		if len(branches) == 0 {
+			continue
+		}
+		var choices []any
+		allConst := true
+		for _, v := range branches {
+			b, ok := v.(object)
+			if !ok {
+				allConst = false
+				break
+			}
+			b = resolveSchema(root, b)
+			if b["type"] == "null" {
+				continue
+			}
+			if c, ok := b["const"]; ok {
+				choices = append(choices, c)
+				continue
+			}
+			if enum, ok := b["enum"].([]any); ok && len(enum) == 1 {
+				choices = append(choices, enum[0])
+				continue
+			}
+			allConst = false
+			break
+		}
+		if allConst && len(choices) > 0 {
+			return choices
+		}
+	}
+	return nil
 }
 
 func (t tool) parameters() ([]parameter, error) {
@@ -249,8 +353,8 @@ func (t tool) parameters() ([]parameter, error) {
 		source, _ := props[key].(object)
 		s := resolveSchema(root, source)
 		item, _ := s["items"].(object)
-		p := parameter{Name: name, key: key, kind: kindOf(s), item: kindOf(resolveSchema(root, item)), Location: "tool_input", Required: required[key], Type: "str"}
-		p.Choices, _ = s["enum"].([]any)
+		p := parameter{Name: name, key: key, kind: kindOf(s), item: kindOf(resolveSchema(root, item)), Location: "tool_input", Required: required[key], Type: "str", nullable: isNullable(root, source)}
+		p.Choices = choicesOf(root, s)
 		p.Description, _ = source["description"].(string)
 		if p.Description == "" {
 			p.Description, _ = s["description"].(string)
@@ -432,30 +536,36 @@ func arguments(params []parameter, args []string) (object, error) {
 		if negative {
 			inline = "false"
 		}
-		value, err := coerce(inline, p.kind, p.item)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", option, err)
-		}
-		if len(p.Choices) > 0 {
-			allowed := false
-			for _, c := range p.Choices {
-				_, number := c.(json.Number)
-				if number && apiEqual(c, value) || reflect.DeepEqual(c, value) {
-					allowed = true
-					break
-				}
+		var value any
+		if p.nullable && inline == "null" {
+			value = nil
+		} else {
+			var err error
+			value, err = coerce(inline, p.kind, p.item)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", option, err)
 			}
-			// A mixed-type enum leaves the flag a string: match its numbers as typed.
-			if !allowed && p.kind == "" {
+			if len(p.Choices) > 0 {
+				allowed := false
 				for _, c := range p.Choices {
-					if n, ok := c.(json.Number); ok && value == n.String() {
-						value, allowed = n, true
+					_, number := c.(json.Number)
+					if number && apiEqual(c, value) || reflect.DeepEqual(c, value) {
+						allowed = true
 						break
 					}
 				}
-			}
-			if !allowed {
-				return nil, fmt.Errorf("invalid choice for %s", option)
+				// A mixed-type enum leaves the flag a string: match its numbers as typed.
+				if !allowed && p.kind == "" {
+					for _, c := range p.Choices {
+						if n, ok := c.(json.Number); ok && value == n.String() {
+							value, allowed = n, true
+							break
+						}
+					}
+				}
+				if !allowed {
+					return nil, fmt.Errorf("invalid choice for %s", option)
+				}
 			}
 		}
 		if prev, ok := values[p.key]; ok && !reflect.DeepEqual(prev, value) {
