@@ -98,3 +98,28 @@ func TestEmbeddedResourceEdgeCases(t *testing.T) {
 		t.Fatalf("output = %q, want %q", out, want)
 	}
 }
+
+func TestListKeepsMultilineDescriptionOnOneRow(t *testing.T) {
+	rows := []object{
+		{"name": "add", "description": "Add two numbers.\n\n    Args:\n        a: first\n    "},
+		{"name": "search", "description": "Search the index.\n\nReturns the best matches for the query, sorted by their score."},
+	}
+	out := captureStdout(t, func() {
+		if err := (options{top: len(rows)}).listRows(rows); err != nil {
+			t.Fatal(err)
+		}
+	})
+	want := []string{
+		"add Add two numbers. Args: a: first",
+		"search Search the index. Returns the best matches for the query, sorted by...",
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")[1:]
+	if len(lines) != len(want) {
+		t.Fatalf("list has %d rows, want %d: %q", len(lines), len(want), out)
+	}
+	for i, line := range lines {
+		if got := strings.Join(strings.Fields(line), " "); got != want[i] {
+			t.Errorf("row %d = %q, want %q", i, got, want[i])
+		}
+	}
+}

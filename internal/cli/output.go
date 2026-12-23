@@ -271,6 +271,8 @@ func (o options) help(t tool, params []parameter, body bool) {
 }
 func formatDescription(text string, verbose bool, width, indent, maximum int) string {
 	if !verbose {
+		// Docstring descriptions span lines; keep each command on one.
+		text = strings.Join(strings.Fields(text), " ")
 		if utf8.RuneCountInString(text) <= maximum {
 			return text
 		}
