@@ -332,6 +332,8 @@ mcp2cli --spec ./api.yaml --base-url http://localhost:8000 --list
 mcp2cli --spec https://petstore.swagger.io/v2/swagger.json get-pet-by-id --pet-id 1
 ```
 
+A parameter that the spec declares with JSON `content` in place of a `schema` is sent as one JSON document, so `--filter '{"age":3}'` arrives as `filter={"age":3}`.
+
 A request goes to the first of the `servers` of its operation, then of its path, then of the document, and `--base-url` replaces all of them. `--auth-header` values are sent with the request even when that server is on another host. OAuth tokens are only sent to the host of a remote spec or of `--base-url`.
 
 ### GraphQL mode

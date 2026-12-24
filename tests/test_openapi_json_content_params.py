@@ -22,6 +22,7 @@ class _EchoHandler(BaseHTTPRequestHandler):
                 "path": unquote(url.path),
                 "query": parse_qsl(url.query),
                 "header": self.headers.get("X-Options"),
+                "any_header": self.headers.get("X-Any"),
                 "cookie": unquote(self.headers.get("Cookie", "")),
             }
         ).encode()
@@ -66,6 +67,8 @@ def run(tmp_path, echo_url):
                         json_param("sort", "query", strings, "application/vnd.api+json"),
                         json_param("text", "query", {"type": "string"}),
                         json_param("any", "query", {}),
+                        json_param("code", "query", {"enum": ["1", "2"]}),
+                        json_param("X-Any", "header", {}),
                         json_param("X-Options", "header", {"type": "object"}),
                         json_param("prefs", "cookie", {"type": "object"}),
                         # Not JSON: the value is sent as written.
@@ -108,6 +111,7 @@ def run(tmp_path, echo_url):
         ("any", '{"a": 1}', '{"a":1}'),
         ("any", "5", "5"),
         ("any", "red", '"red"'),
+        ("code", "1", '"1"'),
         ("note", "a b", "a b"),
     ],
 )
@@ -127,6 +131,19 @@ def test_header_cookie_and_path(run):
     r = run("get-item", "--key", '{"id": 7}')
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout)["path"] == '/items/{"id":7}'
+
+
+@pytest.mark.parametrize(
+    "value, sent",
+    [
+        ('{"n": "Zo\u00eb \U0001f600"}', '{"n":"Zo\\u00eb \\ud83d\\ude00"}'),
+        ('\n"a"\n', '"a"'),
+    ],
+)
+def test_header_is_ascii_on_one_line(run, value, sent):
+    r = run("find", "--x-any", value)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["any_header"] == sent
 
 
 def test_malformed_object_is_rejected(run):
