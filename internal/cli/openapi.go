@@ -395,10 +395,18 @@ func apiBaseURL(o options, root *apiObject) (string, error) {
 	if source == nil || (source.Scheme != "http" && source.Scheme != "https") {
 		return "", errors.New("cannot determine base URL. Use --base-url.")
 	}
-	if base != "" && !strings.HasPrefix(base, "/") {
-		base = "/" + base
+	// A Swagger 2 basePath is a path on the host of the document, even when it
+	// begins with "//".
+	if base == "" || isSwagger2(root) {
+		return source.Scheme + "://" + source.Host + base, nil
 	}
-	return source.Scheme + "://" + source.Host + base, nil
+	// A relative server URL starts from the location of the document.
+	source.User = nil
+	resolved, err := source.Parse(base)
+	if err != nil {
+		return "", err
+	}
+	return resolved.String(), nil
 }
 
 func runOpenAPI(o options, args []string) error {
