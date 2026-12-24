@@ -395,10 +395,16 @@ func apiBaseURL(o options, root *apiObject) (string, error) {
 	if source == nil || (source.Scheme != "http" && source.Scheme != "https") {
 		return "", errors.New("cannot determine base URL. Use --base-url.")
 	}
-	if base != "" && !strings.HasPrefix(base, "/") {
-		base = "/" + base
+	if base == "" {
+		return source.Scheme + "://" + source.Host, nil
 	}
-	return source.Scheme + "://" + source.Host + base, nil
+	// A relative server URL starts from the location of the document.
+	source.User = nil
+	resolved, err := source.Parse(base)
+	if err != nil {
+		return "", err
+	}
+	return resolved.String(), nil
 }
 
 func runOpenAPI(o options, args []string) error {
