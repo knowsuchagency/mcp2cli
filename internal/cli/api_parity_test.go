@@ -39,3 +39,18 @@ func TestAPIRelativeServerURL(t *testing.T) {
 		}
 	}
 }
+
+func TestAPISwaggerBasePathStaysOnHost(t *testing.T) {
+	for path, want := range map[string]string{
+		"v2":   "https://example.com/v2",
+		"//v2": "https://example.com//v2",
+	} {
+		root := &apiObject{}
+		root.set("swagger", "2.0")
+		root.set("basePath", path)
+		got, err := apiBaseURL(options{spec: "https://example.com/docs/swagger.json"}, root)
+		if err != nil || got != want {
+			t.Errorf("%q: got %q, %v; want %q", path, got, err, want)
+		}
+	}
+}
