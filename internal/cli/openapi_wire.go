@@ -206,6 +206,28 @@ func apiDeepFields(fields *apiObject, name string, value any) {
 	}
 }
 
+// apiDelimited joins a non-exploded form field with the delimiter of its style.
+func apiDelimited(name string, value any, style apiStyle) string {
+	sep := ""
+	switch style.style {
+	case "spaceDelimited":
+		sep = " "
+	case "pipeDelimited":
+		sep = "|"
+	}
+	items, ok := value.([]any)
+	if !ok || sep == "" {
+		return apiSimple(name, value, style, false)
+	}
+	var parts []string
+	for _, item := range items {
+		if item != nil {
+			parts = append(parts, apiAtom(item))
+		}
+	}
+	return strings.Join(parts, sep)
+}
+
 func (c apiCommand) formBody(body *apiObject) string {
 	styles := map[string]apiStyle{}
 	for i, p := range c.params {
@@ -228,7 +250,7 @@ func (c apiCommand) formBody(body *apiObject) string {
 			continue
 		}
 		if !style.explode {
-			fields.set(name, apiSimple(name, value, style, false))
+			fields.set(name, apiDelimited(name, value, style))
 			continue
 		}
 		switch v := value.(type) {

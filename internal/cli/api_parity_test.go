@@ -18,3 +18,39 @@ func TestAPIBaseURLFromDocument(t *testing.T) {
 		}
 	}
 }
+
+func TestAPIRelativeServerURL(t *testing.T) {
+	for server, want := range map[string]string{
+		"v2":                  "https://example.com/docs/v2",
+		"./v2":                "https://example.com/docs/v2",
+		"../v2":               "https://example.com/v2",
+		".":                   "https://example.com/docs/",
+		"/v2":                 "https://example.com/v2",
+		"/":                   "https://example.com/",
+		"//api.example.com/x": "https://api.example.com/x",
+		"":                    "https://example.com",
+	} {
+		root, servers, entry := &apiObject{}, []any{}, &apiObject{}
+		entry.set("url", server)
+		root.set("servers", append(servers, entry))
+		got, err := apiBaseURL(options{spec: "https://user:pass@example.com/docs/openapi.json?v=1"}, root)
+		if err != nil || got != want {
+			t.Errorf("%q: got %q, %v; want %q", server, got, err, want)
+		}
+	}
+}
+
+func TestAPISwaggerBasePathStaysOnHost(t *testing.T) {
+	for path, want := range map[string]string{
+		"v2":   "https://example.com/v2",
+		"//v2": "https://example.com//v2",
+	} {
+		root := &apiObject{}
+		root.set("swagger", "2.0")
+		root.set("basePath", path)
+		got, err := apiBaseURL(options{spec: "https://example.com/docs/swagger.json"}, root)
+		if err != nil || got != want {
+			t.Errorf("%q: got %q, %v; want %q", path, got, err, want)
+		}
+	}
+}

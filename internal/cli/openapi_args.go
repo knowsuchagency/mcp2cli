@@ -125,14 +125,12 @@ func apiValue(raw, kind, item string) (any, error) {
 				part = strings.TrimSpace(part)
 			}
 			switch item {
-			case "integer", "number":
+			case "integer", "number", "boolean":
 				v, err := apiValue(part, item, "")
 				if err != nil {
 					return nil, err
 				}
 				out[i] = v
-			case "boolean":
-				out[i] = strings.EqualFold(part, "true") || strings.EqualFold(part, "yes") || part == "1"
 			default:
 				out[i] = part
 			}
