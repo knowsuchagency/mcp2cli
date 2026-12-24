@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -73,8 +74,9 @@ func expandBaked(args []string) ([]string, object, error) {
 		return nil, nil, err
 	}
 	env, _ := cfg["env_vars"].(object)
-	for k, v := range env {
-		argv = append(argv, "--env", fmt.Sprintf("%s=%v", k, v))
+	// The discovery cache is keyed by these options, so keep their order stable.
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		argv = append(argv, "--env", fmt.Sprintf("%s=%v", k, env[k]))
 	}
 	if ttl, ok := cfg["cache_ttl"].(float64); ok {
 		argv = append(argv, "--cache-ttl", strconv.FormatFloat(ttl, 'f', -1, 64))
