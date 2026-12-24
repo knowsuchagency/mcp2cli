@@ -120,6 +120,19 @@ func TestAPIRequestFieldCollisions(t *testing.T) {
 	}
 }
 
+func TestAPIBooleanArrayItems(t *testing.T) {
+	v, err := apiValue("true, no,1,FALSE", "array", "boolean")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items, _ := v.([]any); !slices.Equal(items, []any{true, false, true, false}) {
+		t.Errorf("parsed %v", v)
+	}
+	if v, err := apiValue("true,ture", "array", "boolean"); err == nil {
+		t.Errorf("accepted an invalid boolean: %v", v)
+	}
+}
+
 func TestAPIFormBodyDelimiters(t *testing.T) {
 	for name, raw := range map[string]string{
 		"swagger": `{"swagger":"2.0","paths":{"/x":{"post":{"parameters":[
