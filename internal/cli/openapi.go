@@ -14,6 +14,8 @@ const (
 	apiMultipart = "multipart/form-data"
 	apiForm      = "application/x-www-form-urlencoded"
 	apiPlainJSON = "application/json"
+	// Not an OpenAPI style: the parameter is sent as one JSON document.
+	apiJSONStyle = "json"
 )
 
 type apiStyle struct {
@@ -363,7 +365,12 @@ func (op apiOperation) command(root *apiObject) apiCommand {
 	} else {
 		for _, p := range op.mergedParams() {
 			loc := apiLocation(p)
-			c.addParam(p.text("name"), loc, p.text("description"), p.data["required"] == true, p.child("schema"), apiEncoding(p, loc == "query" || loc == "cookie"))
+			schema, style := p.child("schema"), apiEncoding(p, loc == "query" || loc == "cookie")
+			// Instead of a schema and style, content can name the one media type to send.
+			if content := p.child("content"); len(content.keys) == 1 && isAPIJSON(content.keys[0]) {
+				schema, style = content.child(content.keys[0]).child("schema"), apiStyle{style: apiJSONStyle}
+			}
+			c.addParam(p.text("name"), loc, p.text("description"), p.data["required"] == true, schema, style)
 		}
 		c.addBody(op.details.child("requestBody").child("content"))
 	}

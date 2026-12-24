@@ -1,10 +1,15 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 )
 
 func apiAtom(value any) string {
@@ -19,6 +24,39 @@ func apiAtom(value any) string {
 	default:
 		return fmt.Sprint(v)
 	}
+}
+
+// apiJSONText returns the JSON for a flag value. Without a type to go by, text
+// that already is JSON keeps its meaning, unless the enum lists it as a string.
+func apiJSONText(value any, p parameter) (string, error) {
+	if text, ok := value.(string); ok {
+		if p.kind == "object" {
+			return "", errors.New("expected JSON object")
+		}
+		if p.kind == "" && json.Valid([]byte(text)) && !slices.Contains(p.Choices, value) {
+			var b bytes.Buffer
+			err := json.Compact(&b, []byte(text))
+			return b.String(), err
+		}
+	}
+	data, err := apiEncode(value)
+	return string(data), err
+}
+
+// apiASCIIJSON escapes non-ASCII characters, which only occur inside strings, so
+// that a JSON document reads the same from a header whatever charset is assumed.
+func apiASCIIJSON(doc string) string {
+	var b strings.Builder
+	for _, r := range doc {
+		if r < 0x7f {
+			b.WriteRune(r)
+			continue
+		}
+		for _, unit := range utf16.Encode([]rune{r}) {
+			fmt.Fprintf(&b, `\u%04x`, unit)
+		}
+	}
+	return b.String()
 }
 
 func apiQuote(text string) string { return strings.ReplaceAll(url.QueryEscape(text), "+", "%20") }

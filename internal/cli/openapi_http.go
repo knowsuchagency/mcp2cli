@@ -110,6 +110,11 @@ func (c apiCommand) execute(o options, base string, args []string) error {
 			continue
 		}
 		style := c.styles[i]
+		if style.style == apiJSONStyle {
+			if v, err = apiJSONText(v, p); err != nil {
+				return usageError("argument --%s: %s", p.Name, err)
+			}
+		}
 		switch p.Location {
 		case "path":
 			path = strings.ReplaceAll(path, "{"+p.key+"}", apiSimple(p.key, v, style, true))
@@ -118,6 +123,9 @@ func (c apiCommand) execute(o options, base string, args []string) error {
 				query = append(query, part)
 			}
 		case "header":
+			if style.style == apiJSONStyle {
+				v = apiASCIIJSON(v.(string))
+			}
 			headers.Set(p.key, apiSimple(p.key, v, style, false))
 		case "cookie":
 			cookies = append(cookies, apiCookies(p.key, v, style)...)
