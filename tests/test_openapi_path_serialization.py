@@ -170,6 +170,8 @@ def test_exploded_object_encodes_data_not_delimiters(collect, style, expected):
     [
         ("42", {"type": "integer"}, "42"),
         ("1.25", {"type": "number"}, "1.25"),
+        ("1234567.5", {"type": "number"}, "1234567.5"),
+        ("-12345678", {"type": "number"}, "-12345678.0"),
         ("[true,false]", {"type": "array"}, "true,false"),
         ('{"enabled":true}', {"type": "object"}, "enabled,true"),
         ('["a?b#c", "100%"]', {"type": ["array", "null"]}, "a%3Fb%23c,100%25"),
@@ -188,3 +190,21 @@ def test_values_cannot_inject_a_second_placeholder(request_path):
         "/items/{first}/{second}", parameters, "--first", "{second}", "--second", "real"
     )
     assert path == "/api/items/%7Bsecond%7D/real"
+
+
+def test_yaml_spec_large_float_has_no_exponent(tmp_path, path_endpoint):
+    spec = tmp_path / "spec.yaml"
+    spec.write_text(f"""openapi: 3.0.3
+info: {{title: t, version: "1"}}
+servers: [{{url: "{path_endpoint}/{{n}}", variables: {{n: {{default: 1000000.0}}}}}}]
+paths:
+  /q:
+    get:
+      operationId: q
+""")
+    result = subprocess.run(
+        [*CLI, "--spec", str(spec), "--json", "q"],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["path"] == "/api/1000000.0/q"

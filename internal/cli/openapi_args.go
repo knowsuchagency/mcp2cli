@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -94,6 +95,20 @@ func apiEqual(a, b any) bool {
 	return a == b
 }
 
+// apiFloat writes n without an exponent from 1e6 up to 1e16, where Go's
+// shortest form would send 12345678 as 1.2345678e+07. Those results keep a ".0"
+// so that they still read as non-integers.
+func apiFloat(n float64) string {
+	if size := math.Abs(n); size < 1e6 || size >= 1e16 {
+		return strconv.FormatFloat(n, 'g', -1, 64)
+	}
+	text := strconv.FormatFloat(n, 'f', -1, 64)
+	if !strings.Contains(text, ".") {
+		text += ".0"
+	}
+	return text
+}
+
 func apiValue(raw, kind, item string) (any, error) {
 	trimmed := strings.TrimSpace(raw)
 	switch kind {
@@ -144,7 +159,7 @@ func apiValue(raw, kind, item string) (any, error) {
 		}
 		if strings.Contains(kind, "number") {
 			if n, err := strconv.ParseFloat(trimmed, 64); err == nil {
-				text := strconv.FormatFloat(n, 'g', -1, 64)
+				text := apiFloat(n)
 				if !strings.ContainsAny(text, ".eE") {
 					text += ".0"
 				}
