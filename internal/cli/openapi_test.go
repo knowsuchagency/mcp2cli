@@ -120,6 +120,19 @@ func TestAPIRequestFieldCollisions(t *testing.T) {
 	}
 }
 
+func TestAPIBooleanArrayItems(t *testing.T) {
+	v, err := apiValue("true, no,1,FALSE", "array", "boolean")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items, _ := v.([]any); !slices.Equal(items, []any{true, false, true, false}) {
+		t.Errorf("parsed %v", v)
+	}
+	if v, err := apiValue("true,ture", "array", "boolean"); err == nil {
+		t.Errorf("accepted an invalid boolean: %v", v)
+	}
+}
+
 func TestAPIMultipartReplay(t *testing.T) {
 	body, err := apiJSON([]byte(`{"caption":"a\r\nb","tags":["one",""]}`))
 	if err != nil {
