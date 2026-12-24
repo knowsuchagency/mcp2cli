@@ -133,6 +133,34 @@ func TestAPIBooleanArrayItems(t *testing.T) {
 	}
 }
 
+func TestAPIFormBodyDelimiters(t *testing.T) {
+	for name, raw := range map[string]string{
+		"swagger": `{"swagger":"2.0","paths":{"/x":{"post":{"parameters":[
+  {"name":"csv","in":"formData","type":"array","items":{"type":"string"}},
+  {"name":"ssv","in":"formData","type":"array","collectionFormat":"ssv","items":{"type":"string"}},
+  {"name":"pipes","in":"formData","type":"array","collectionFormat":"pipes","items":{"type":"string"}},
+  {"name":"multi","in":"formData","type":"array","collectionFormat":"multi","items":{"type":"string"}}
+ ]}}}}`,
+		"openapi": `{"openapi":"3.0.3","paths":{"/x":{"post":{"requestBody":{"content":{"application/x-www-form-urlencoded":{
+  "schema":{"properties":{"csv":{"type":"array"},"ssv":{"type":"array"},"pipes":{"type":"array"},"multi":{"type":"array"}}},
+  "encoding":{"csv":{"explode":false},"ssv":{"style":"spaceDelimited"},"pipes":{"style":"pipeDelimited"}}
+ }}}}}}}`,
+	} {
+		spec, err := parseAPISpec([]byte(raw), "inline")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := apiOperations(spec)[0].command(spec)
+		input, err := c.parse([]string{"--csv", "a,b", "--ssv", "a,b", "--pipes", "a,b", "--multi", "a,b"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := c.formBody(asAPI(input.body)), "csv=a%2Cb&ssv=a+b&pipes=a%7Cb&multi=a&multi=b"; got != want {
+			t.Errorf("%s: %s, want %s", name, got, want)
+		}
+	}
+}
+
 func TestAPIMultipartReplay(t *testing.T) {
 	body, err := apiJSON([]byte(`{"caption":"a\r\nb","tags":["one",""]}`))
 	if err != nil {
