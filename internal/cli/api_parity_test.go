@@ -12,7 +12,7 @@ func TestAPIBaseURLFromDocument(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := apiBaseURL(options{spec: "http://docs.example.com/spec.json"}, asAPI(doc))
+		got, err := apiBaseURL(options{spec: "http://docs.example.com/spec.json"}, asAPI(doc), nil)
 		if err != nil || got != tc.want {
 			t.Errorf("%s: got %q, %v; want %q", tc.doc, got, err, tc.want)
 		}
@@ -33,7 +33,7 @@ func TestAPIRelativeServerURL(t *testing.T) {
 		root, servers, entry := &apiObject{}, []any{}, &apiObject{}
 		entry.set("url", server)
 		root.set("servers", append(servers, entry))
-		got, err := apiBaseURL(options{spec: "https://user:pass@example.com/docs/openapi.json?v=1"}, root)
+		got, err := apiBaseURL(options{spec: "https://user:pass@example.com/docs/openapi.json?v=1"}, root, nil)
 		if err != nil || got != want {
 			t.Errorf("%q: got %q, %v; want %q", server, got, err, want)
 		}
@@ -48,7 +48,7 @@ func TestAPISwaggerBasePathStaysOnHost(t *testing.T) {
 		root := &apiObject{}
 		root.set("swagger", "2.0")
 		root.set("basePath", path)
-		got, err := apiBaseURL(options{spec: "https://example.com/docs/swagger.json"}, root)
+		got, err := apiBaseURL(options{spec: "https://example.com/docs/swagger.json"}, root, nil)
 		if err != nil || got != want {
 			t.Errorf("%q: got %q, %v; want %q", path, got, err, want)
 		}
