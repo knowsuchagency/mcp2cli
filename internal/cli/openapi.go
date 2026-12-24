@@ -258,6 +258,9 @@ func (c *apiCommand) addParam(name, loc, desc string, required bool, s *apiObjec
 	}
 	p := parameter{Name: kebab(name), key: name, Location: loc, Description: desc, Required: required, Type: "str", Choices: s.array("enum"), kind: apiKind(s)}
 	switch {
+	case loc == "file" && p.kind == "array":
+		p.item = "string"
+		p.Description += " (file paths)"
 	case loc == "file":
 		p.kind = "string"
 		p.Description += " (file path)"
@@ -285,6 +288,11 @@ func apiEncoding(p *apiObject, form bool) apiStyle {
 	return apiStyle{style, explode}
 }
 
+// apiBinary reports whether s is a file, or an array of files.
+func apiBinary(s *apiObject) bool {
+	return s.text("format") == "binary" || apiKind(s) == "array" && apiFlatten(s.child("items")).text("format") == "binary"
+}
+
 func isAPIJSON(media string) bool {
 	base, _, _ := strings.Cut(media, ";")
 	base = strings.ToLower(strings.TrimSpace(base))
@@ -294,7 +302,7 @@ func isAPIJSON(media string) bool {
 func (c *apiCommand) addBody(content *apiObject) {
 	mp := apiFlatten(content.child(apiMultipart).child("schema"))
 	props := mp.child("properties")
-	binary := slices.ContainsFunc(props.keys, func(k string) bool { return apiFlatten(props.child(k)).text("format") == "binary" })
+	binary := slices.ContainsFunc(props.keys, func(k string) bool { return apiBinary(apiNullable(apiFlatten(props.child(k)))) })
 	media := apiPlainJSON
 	schema := apiFlatten(content.child(media).child("schema"))
 	if len(schema.keys) == 0 {
@@ -326,7 +334,7 @@ func (c *apiCommand) addBody(content *apiObject) {
 	for _, name := range props.keys {
 		prop := apiNullable(apiFlatten(props.child(name)))
 		loc := "body"
-		if media == apiMultipart && prop.text("format") == "binary" {
+		if media == apiMultipart && apiBinary(prop) {
 			loc = "file"
 		}
 		var style apiStyle

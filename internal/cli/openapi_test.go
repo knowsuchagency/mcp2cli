@@ -120,6 +120,67 @@ func TestAPIRequestFieldCollisions(t *testing.T) {
 	}
 }
 
+func TestAPIMultipartFileArray(t *testing.T) {
+	spec, err := parseAPISpec([]byte(`{"paths":{"/x":{"post":{"requestBody":{"content":{"multipart/form-data":{"schema":{"properties":{
+  "files":{"type":"array","items":{"type":"string","format":"binary"}},
+  "more":{"anyOf":[{"type":"array","items":{"type":"string","format":"binary"}},{"type":"null"}]},
+  "tags":{"type":"array","items":{"type":"string"}}
+ }}}}}}}}}`), "inline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := apiOperations(spec)[0].command(spec)
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a.txt"), filepath.Join(dir, "b.txt")
+	for _, path := range []string{a, b} {
+		if err := os.WriteFile(path, []byte(filepath.Base(path)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	input, err := c.parse([]string{"--files", a + "," + b, "--more", b, "--tags", "x,y"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &http.Request{}
+	var uploads []apiUpload
+	media, err := apiMultipartRequest(req, input, &uploads)
+	for _, upload := range uploads {
+		t.Cleanup(func() { upload.file.Close() })
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, params, err := mime.ParseMediaType(media)
+	if err != nil {
+		t.Fatal(err)
+	}
+	form, err := multipart.NewReader(req.Body, params["boundary"]).ReadForm(1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string][]string{}
+	for field, files := range form.File {
+		for _, file := range files {
+			f, err := file.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(f)
+			f.Close()
+			if err != nil || string(data) != file.Filename {
+				t.Errorf("%s contains %q, %v", file.Filename, data, err)
+			}
+			names[field] = append(names[field], file.Filename)
+		}
+	}
+	if !slices.Equal(names["files"], []string{"a.txt", "b.txt"}) || !slices.Equal(names["more"], []string{"b.txt"}) {
+		t.Errorf("uploaded %v", names)
+	}
+	if len(form.Value) != 1 || !slices.Equal(form.Value["tags"], []string{"x", "y"}) {
+		t.Errorf("fields %v", form.Value)
+	}
+}
+
 func TestAPIMultipartReplay(t *testing.T) {
 	body, err := apiJSON([]byte(`{"caption":"a\r\nb","tags":["one",""]}`))
 	if err != nil {
