@@ -13,7 +13,7 @@ go install github.com/knowsuchagency/mcp2cli/v4@latest
 mcp2cli --version
 ```
 
-Go puts `mcp2cli` in `GOBIN` or, by default, `$(go env GOPATH)/bin`. Add that directory to your `PATH` if your shell can't find the command. Replace `@latest` with `@v4.4.4` to pin a release.
+Go puts `mcp2cli` in `GOBIN` or, by default, `$(go env GOPATH)/bin`. Add that directory to your `PATH` if your shell can't find the command. Replace `@latest` with `@v4.4.5` to pin a release.
 
 To build from a checkout instead:
 
