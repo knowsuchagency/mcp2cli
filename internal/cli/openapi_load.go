@@ -171,6 +171,9 @@ func apiYAML(n *yaml.Node, budget *int, depth int) (any, error) {
 				return v, nil
 			}
 			text := fmt.Sprint(v)
+			if f, ok := v.(float64); ok {
+				text = apiFloat(f)
+			}
 			if !json.Valid([]byte(text)) {
 				return nil, fmt.Errorf("invalid YAML number %q", n.Value)
 			}

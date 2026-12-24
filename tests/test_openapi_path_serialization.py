@@ -190,3 +190,21 @@ def test_values_cannot_inject_a_second_placeholder(request_path):
         "/items/{first}/{second}", parameters, "--first", "{second}", "--second", "real"
     )
     assert path == "/api/items/%7Bsecond%7D/real"
+
+
+def test_yaml_spec_large_float_has_no_exponent(tmp_path, path_endpoint):
+    spec = tmp_path / "spec.yaml"
+    spec.write_text(f"""openapi: 3.0.3
+info: {{title: t, version: "1"}}
+servers: [{{url: "{path_endpoint}/{{n}}", variables: {{n: {{default: 1000000.0}}}}}}]
+paths:
+  /q:
+    get:
+      operationId: q
+""")
+    result = subprocess.run(
+        [*CLI, "--spec", str(spec), "--json", "q"],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["path"] == "/api/1000000.0/q"
