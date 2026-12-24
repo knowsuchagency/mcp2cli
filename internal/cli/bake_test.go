@@ -47,6 +47,29 @@ func TestBakeExpansion(t *testing.T) {
 	}
 }
 
+func TestBakedEnvironmentKeepsCacheKey(t *testing.T) {
+	t.Setenv("MCP2CLI_CONFIG_DIR", t.TempDir())
+	if err := runBake([]string{"create", "multi", "--mcp-stdio", "server",
+		"--env", "TOKEN=secret", "--env", "REGION=eu", "--env", "LEVEL=debug", "--env", "ACCOUNT=1"}); err != nil {
+		t.Fatal(err)
+	}
+	caches := map[string]bool{}
+	for range 50 {
+		args, _, err := expandBaked([]string{"@multi"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		o, _, err := parseOptions(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		caches[o.cachePath("tools")] = true
+	}
+	if len(caches) != 1 {
+		t.Fatalf("one baked tool uses %d discovery caches", len(caches))
+	}
+}
+
 func TestBakeUnicodeSecret(t *testing.T) {
 	for value, want := range map[string]string{"äüöß": "****", "äüößxyz": "äüöß****"} {
 		if got := maskBakedSecret(value); got != want {
