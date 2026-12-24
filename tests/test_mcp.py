@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from _mcp_fixture import MODERN_PROTOCOL
 from conftest import CLI
 
@@ -36,6 +38,64 @@ class TestMCPStdio:
         assert "echo" in r.stdout
         assert "add-numbers" in r.stdout
         assert "list-items" in r.stdout
+
+    def test_server_log_lines_on_stdout_are_not_messages(self, tmp_path):
+        """Banners and logs go to stderr; the messages around them still count."""
+        noise = [
+            "Server v1.0 running on stdio",
+            "[INFO] ready",
+            '{"level": 30, "msg": "listening"}',
+            "{INFO} ready",
+            "\x1b[32mok\x1b[0m",
+        ]
+        server = tmp_path / "noisy.py"
+        server.write_text(
+            f"import sys\n"
+            f"sys.path.insert(0, {str(Path(MCP_SERVER).parent)!r})\n"
+            f"import mcp_test_server as s\n"
+            f"write = s._write\n"
+            f"def noisy(message):\n"
+            f"    print({chr(10).join(noise)!r}, flush=True)\n"
+            f"    write(message)\n"
+            f"s._write = noisy\n"
+            f"s.main()\n",
+            encoding="utf-8",
+        )
+        r = subprocess.run(
+            [*CLI, "--mcp-stdio", f"{sys.executable} {server}", "echo", "--message", "hi"],
+            capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+        assert r.returncode == 0, r.stderr
+        assert r.stdout == "hi\n"
+        lines = r.stderr.splitlines()
+        assert noise[:4] == lines[:4]
+        assert "\x1b" not in r.stderr
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            '{"jsonrpc": "2.0", "id": 1, "resu',
+            'Loading... {"jsonrpc": "2.0", "id": 1, "result": {}}',
+            '\ufeff{"jsonrpc": "2.0", "id": 1, "result": {}}',
+            '{"id": 1, "result": {}}',
+        ],
+        ids=["cut-short", "glued-text", "bom", "no-jsonrpc"],
+    )
+    def test_broken_response_is_an_error(self, tmp_path, line):
+        """A line that may be the reply fails at once rather than hanging."""
+        server = tmp_path / "broken.py"
+        server.write_text(
+            f"import sys\ninput()\n"
+            f"sys.stdout.buffer.write({line.encode()!r} + b'\\n')\n"
+            f"sys.stdout.flush()\ninput()\n",
+            encoding="utf-8",
+        )
+        r = subprocess.run(
+            [*CLI, "--mcp-stdio", f"{sys.executable} {server}", "--list"],
+            capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+        assert r.returncode == 1
+        assert "invalid JSON-RPC response" in r.stderr
 
     def test_tool_help_shows_description(self):
         r = self._run("echo", "--help")
