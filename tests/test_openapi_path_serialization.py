@@ -170,6 +170,8 @@ def test_exploded_object_encodes_data_not_delimiters(collect, style, expected):
     [
         ("42", {"type": "integer"}, "42"),
         ("1.25", {"type": "number"}, "1.25"),
+        ("1234567.5", {"type": "number"}, "1234567.5"),
+        ("-12345678", {"type": "number"}, "-12345678.0"),
         ("[true,false]", {"type": "array"}, "true,false"),
         ('{"enabled":true}', {"type": "object"}, "enabled,true"),
         ('["a?b#c", "100%"]', {"type": ["array", "null"]}, "a%3Fb%23c,100%25"),

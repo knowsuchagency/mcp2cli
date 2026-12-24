@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -144,7 +145,12 @@ func apiValue(raw, kind, item string) (any, error) {
 		}
 		if strings.Contains(kind, "number") {
 			if n, err := strconv.ParseFloat(trimmed, 64); err == nil {
-				text := strconv.FormatFloat(n, 'g', -1, 64)
+				// Alone, 'g' would send 12345678 as 1.2345678e+07 in a URL or form.
+				format := byte('g')
+				if size := math.Abs(n); size >= 1e6 && size < 1e16 {
+					format = 'f'
+				}
+				text := strconv.FormatFloat(n, format, -1, 64)
 				if !strings.ContainsAny(text, ".eE") {
 					text += ".0"
 				}
