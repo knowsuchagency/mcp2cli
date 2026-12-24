@@ -1,6 +1,6 @@
 [project]
 name = "mcp2cli"
-version = "4.4.2"
+version = "4.4.3"
 description = "Turn any MCP server, OpenAPI spec, or GraphQL endpoint into a CLI"
 readme = "README.md"
 license = "MIT"
