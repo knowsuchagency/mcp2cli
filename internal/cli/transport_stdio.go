@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -78,6 +79,16 @@ type mcpProcess struct {
 	done    chan struct{}
 }
 
+// Some servers print a banner or log lines to stdout between their messages.
+// A broken JSON object still counts as a message, since it may be a response.
+func isMCPLine(line []byte) bool {
+	var msg struct{ JSONRPC any }
+	if json.Unmarshal(line, &msg) == nil {
+		return msg.JSONRPC != nil
+	}
+	return line[0] == '{' || json.Valid(line)
+}
+
 func startMCPProcess(ctx context.Context, o options, roots []object) (*mcpProcess, error) {
 	args, err := splitMCPCommand(o.stdio, runtime.GOOS == "windows")
 	if err != nil {
@@ -121,9 +132,15 @@ func startMCPProcess(ctx context.Context, o options, roots []object) (*mcpProces
 		scan.Buffer(nil, maxBytes)
 		p.listen(life, func() ([]byte, error) {
 			for scan.Scan() {
-				if line := bytes.TrimSpace(scan.Bytes()); len(line) > 0 {
+				line := bytes.TrimSpace(scan.Bytes())
+				if len(line) == 0 {
+					continue
+				}
+				if isMCPLine(line) {
 					return line, nil
 				}
+				// Show it like the rest of the server's log output.
+				fmt.Fprintln(os.Stderr, termSafe(string(line)))
 			}
 			if scan.Err() != nil {
 				return nil, fmt.Errorf("%w: %v", errMCPDisconnect, scan.Err())
