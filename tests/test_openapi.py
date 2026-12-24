@@ -3,7 +3,8 @@
 import json
 import subprocess
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from functools import partial
+from http.server import BaseHTTPRequestHandler, HTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -407,6 +408,23 @@ def test_binary_upload_prefers_multipart(tmp_path, send, include_json):
     assert b"Content-Type: image/png" in body
     assert b"\r\n\r\n\x89PNG\r\n\r\n" in body
     assert b'name="caption"\r\n\r\nmy photo\r\n' in body
+
+
+@pytest.mark.parametrize("body", [b"PK\x03\x04\x00\xff\r\n\x1a", b"id,name\n1,Rex\n", b""])
+def test_raw_keeps_response_bytes(tmp_path, body):
+    (tmp_path / "export").write_bytes(body)
+    spec = {"openapi": "3.0.3", "paths": {"/export": {"get": {"operationId": "export"}}}}
+    source = _source(tmp_path, spec)
+    handler = partial(SimpleHTTPRequestHandler, directory=tmp_path)
+    with HTTPServer(("127.0.0.1", 0), handler) as server:
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        result = subprocess.run(
+            [*CLI, "--spec", str(source), "--base-url", f"http://127.0.0.1:{server.server_port}",
+             "--raw", "export"],
+            capture_output=True, timeout=15,
+        )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == body
 
 
 def test_missing_upload_file(tmp_path, echo_server):
