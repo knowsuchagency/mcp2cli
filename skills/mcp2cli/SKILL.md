@@ -269,7 +269,15 @@ mcp2cli --spec ./spec.json upload-image --file /path/to/photo.png --caption "My 
 mcp2cli --spec ./spec.json upload-image --file ./image.jpg --title "Cover" --alt-text "A sunset"
 ```
 
-File parameters show `(file path)` in `--help` output. MIME types are auto-detected from the file extension.
+A field that takes several files (an array of `format: binary` items) accepts
+paths separated by commas, or a JSON array when a path contains a comma:
+
+```bash
+mcp2cli --spec ./spec.json upload-images --files a.png,b.png
+mcp2cli --spec ./spec.json upload-images --files '["Q1, final.pdf","b.pdf"]'
+```
+
+File parameters show `(file path)`, or `(file paths)` for several, in `--help` output. MIME types are auto-detected from the file extension.
 
 ### Env vars for stdio servers
 
