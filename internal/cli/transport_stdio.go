@@ -80,13 +80,20 @@ type mcpProcess struct {
 }
 
 // Some servers print a banner or log lines to stdout between their messages.
-// A broken JSON object still counts as a message, since it may be a response.
+// Anything that may be the awaited response still counts as a message, so that
+// a bad one is reported instead of leaving the call waiting for another.
 func isMCPLine(line []byte) bool {
-	var msg struct{ JSONRPC any }
+	var msg struct{ JSONRPC, ID, Result, Error json.RawMessage }
 	if json.Unmarshal(line, &msg) == nil {
-		return msg.JSONRPC != nil
+		return msg.JSONRPC != nil || msg.ID != nil && (msg.Result != nil || msg.Error != nil)
 	}
-	return line[0] == '{' || json.Valid(line)
+	if json.Valid(line) {
+		return true
+	}
+	// A broken object, or a message with other text or a BOM in front of it.
+	rest, brace := bytes.CutPrefix(line, []byte("{"))
+	return brace && bytes.HasPrefix(bytes.TrimSpace(rest), []byte(`"`)) ||
+		bytes.Contains(line, []byte(`"jsonrpc"`))
 }
 
 func startMCPProcess(ctx context.Context, o options, roots []object) (*mcpProcess, error) {

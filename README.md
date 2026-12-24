@@ -214,6 +214,9 @@ mcp2cli --mcp-stdio "node server.js" --env API_KEY=sk-... --env DEBUG=1 \
   search --query "test"
 ```
 
+A server should print only JSON-RPC messages to stdout. Banners and log lines
+that end up there are passed on to stderr.
+
 When a tool parameter's schema allows `null`, `--help` marks it `(or null)` and
 `--name null` sends JSON `null`, for example to clear a value. To send the text
 `"null"` instead, use `--req-json '{"name": "null"}'`.

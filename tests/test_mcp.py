@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from _mcp_fixture import MODERN_PROTOCOL
 from conftest import CLI
 
@@ -43,6 +45,7 @@ class TestMCPStdio:
             "Server v1.0 running on stdio",
             "[INFO] ready",
             '{"level": 30, "msg": "listening"}',
+            "{INFO} ready",
             "\x1b[32mok\x1b[0m",
         ]
         server = tmp_path / "noisy.py"
@@ -65,13 +68,26 @@ class TestMCPStdio:
         assert r.returncode == 0, r.stderr
         assert r.stdout == "hi\n"
         lines = r.stderr.splitlines()
-        assert noise[:3] == lines[:3]
+        assert noise[:4] == lines[:4]
         assert "\x1b" not in r.stderr
 
-    def test_broken_response_is_an_error(self, tmp_path):
+    @pytest.mark.parametrize(
+        "line",
+        [
+            '{"jsonrpc": "2.0", "id": 1, "resu',
+            'Loading... {"jsonrpc": "2.0", "id": 1, "result": {}}',
+            '\ufeff{"jsonrpc": "2.0", "id": 1, "result": {}}',
+            '{"id": 1, "result": {}}',
+        ],
+        ids=["cut-short", "glued-text", "bom", "no-jsonrpc"],
+    )
+    def test_broken_response_is_an_error(self, tmp_path, line):
+        """A line that may be the reply fails at once rather than hanging."""
         server = tmp_path / "broken.py"
         server.write_text(
-            "input()\nprint('{\"jsonrpc\": \"2.0\", \"id\": 1, \"resu', flush=True)\ninput()\n",
+            f"import sys\ninput()\n"
+            f"sys.stdout.buffer.write({line.encode()!r} + b'\\n')\n"
+            f"sys.stdout.flush()\ninput()\n",
             encoding="utf-8",
         )
         r = subprocess.run(
