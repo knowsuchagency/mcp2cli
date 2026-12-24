@@ -40,9 +40,20 @@ func apiMultipartRequest(req *http.Request, in apiInput, files *[]apiUpload) (st
 			}
 		}
 	}
-	var size int64
+	type filePart struct{ name, path string }
+	var parts []filePart
 	for _, name := range in.files.keys {
-		path := in.files.text(name)
+		paths, ok := in.files.data[name].([]any)
+		if !ok {
+			paths = []any{in.files.data[name]}
+		}
+		for _, path := range paths {
+			parts = append(parts, filePart{name, apiAtom(path)})
+		}
+	}
+	var size int64
+	for _, part := range parts {
+		name, path := part.name, part.path
 		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() {
 			return "", fmt.Errorf("file not found: %s", path)
