@@ -87,6 +87,11 @@ func (o options) httpResult(resp *http.Response) error {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, data)
 	}
+	// A piped raw body may be a binary download, so add nothing to it.
+	if o.raw && !o.json && !isTerminal(os.Stdout) {
+		_, err = os.Stdout.Write(data)
+		return err
+	}
 	return o.writeResult(string(data))
 }
 func (o options) emit(v any) error {
