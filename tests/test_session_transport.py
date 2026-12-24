@@ -70,7 +70,8 @@ def test_daemon_rejects_requests_without_the_session_token(transport, session):
                 conn.connect(endpoint["path"])
             request = {"id": 1, "method": "tools/list", "params": {}, **credentials}
             conn.sendall(json.dumps(request).encode() + b"\n")
-            conn.shutdown(socket.SHUT_WR)
+            # No half-close: the daemon may already have replied and closed,
+            # and macOS then fails shutdown() with ENOTCONN.
             with conn.makefile("rb") as response:
                 assert json.load(response) == {"id": 1, "error": "unauthorized"}
     assert "echo" in invoke("--session", name, "--list")

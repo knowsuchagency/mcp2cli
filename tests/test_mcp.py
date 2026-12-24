@@ -868,7 +868,8 @@ class TestMCPModern:
         assert r.returncode != 0
         assert "-32022" in r.stderr
         assert MODERN_PROTOCOL in r.stderr
-        assert "405" not in r.stderr
+        # The error names the server URL, whose random port can contain 405.
+        assert "405" not in r.stderr.replace(modern_mcp_http_server, "")
 
     def test_sse_cannot_carry_2026_07_28(self, modern_mcp_http_server):
         r = self._run_http(modern_mcp_http_server, "--protocol", MODERN_PROTOCOL, "--transport", "sse", "--list")
