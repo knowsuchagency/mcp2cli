@@ -40,6 +40,7 @@ mcp2cli --mcp-stdio "npx @modelcontextprotocol/server-filesystem /tmp" read-file
 # OpenAPI spec (remote or local, JSON or YAML)
 mcp2cli --spec https://petstore3.swagger.io/api/v3/openapi.json --list
 mcp2cli --spec ./openapi.json --base-url https://api.example.com list-pets --status available
+# An operation or path with its own `servers` is sent there, with any --auth-header; --base-url overrides it
 
 # GraphQL endpoint
 mcp2cli --graphql https://api.example.com/graphql --list
