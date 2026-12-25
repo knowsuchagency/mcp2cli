@@ -278,7 +278,7 @@ mcp2cli --spec ./spec.json upload-images --files a.png,b.png
 mcp2cli --spec ./spec.json upload-images --files '["Q1, final.pdf","b.pdf"]'
 ```
 
-File parameters show `(file path)`, or `(file paths)` for several, in `--help` output. MIME types are auto-detected from the file extension.
+File parameters show `(file path)`, or `(file paths)` for several, in `--help` output. MIME types are auto-detected from the file extension, unless the spec's `encoding` names one for the field. An object field such as `--metadata '{"title":"Q1"}'` is sent as an `application/json` part, or with the `contentType` that the spec's `encoding` gives it.
 
 ### Env vars for stdio servers
 

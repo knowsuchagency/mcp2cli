@@ -3,6 +3,7 @@
 import json
 import subprocess
 import threading
+from email import message_from_bytes
 from functools import partial
 from http.server import BaseHTTPRequestHandler, HTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
@@ -465,6 +466,40 @@ def test_multipart_without_optional_file(send):
     assert body.count('name="tags"') == 2
     assert 'name="tags"\r\n\r\none\r\n' in body
     assert 'name="tags"\r\n\r\n\r\n' in body
+
+
+def test_multipart_field_content_types(tmp_path, send):
+    spec = _multipart_spec()
+    media = spec["paths"]["/upload"]["post"]["requestBody"]["content"]["multipart/form-data"]
+    media["schema"]["properties"].update({
+        "metadata": {"type": "object", "properties": {"title": {"type": "string"}}},
+        "notes": {"type": "array", "items": {"type": "object"}},
+        "patch": {"type": "object"},
+        "rows": {"type": "string"},
+        "logo": {"type": "string"},
+    })
+    media["encoding"] = {
+        "patch": {"contentType": "application/merge-patch+json"},
+        "rows": {"contentType": "text/csv"},
+        "logo": {"contentType": "image/png, image/svg+xml"},
+    }
+    upload = tmp_path / "a.txt"
+    upload.write_text("hi")
+    data = send(spec, "upload-image", "--file", str(upload), "--caption", "Demo", "--metadata", '{"title":"Q1"}',
+                "--notes", '[{"n":1},{"n":2}]', "--patch", '{"a":null}', "--rows", "1,2", "--logo", "<svg/>")
+    message = message_from_bytes(f"Content-Type: {data['type']}\r\n\r\n{data['body']}".encode())
+    parts = [(p.get_param("name", header="content-disposition"), p["Content-Type"], p.get_payload())
+             for p in message.get_payload()]
+    assert parts == [
+        ("caption", None, "Demo"),
+        ("metadata", "application/json", '{"title":"Q1"}'),
+        ("notes", "application/json", '{"n":1}'),
+        ("notes", "application/json", '{"n":2}'),
+        ("patch", "application/merge-patch+json", '{"a":null}'),
+        ("rows", "text/csv", "1,2"),
+        ("logo", None, "<svg/>"),
+        ("file", "text/plain", "hi"),
+    ]
 
 
 def _path_level_param_spec():
