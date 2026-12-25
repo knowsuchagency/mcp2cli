@@ -284,3 +284,44 @@ func TestAPIMultipartReplay(t *testing.T) {
 		}
 	}
 }
+
+func TestAPIMultipartPartHeaders(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.png")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	name := `a"b\c é`
+	input := apiInput{body: &apiObject{}, files: &apiObject{}}
+	input.body.(*apiObject).set(name, "v")
+	for _, field := range []string{"typed", "any", "guessed"} {
+		input.files.set(field, path)
+	}
+	req := &http.Request{}
+	var uploads []apiUpload
+	_, err := apiMultipartRequest(req, input, map[string]string{"typed": "image/x-icon", "any": "application/octet-stream"}, &uploads)
+	for _, upload := range uploads {
+		t.Cleanup(func() { upload.file.Close() })
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(req.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want bytes.Buffer
+	if err := multipart.NewWriter(&want).WriteField(name, "v"); err != nil {
+		t.Fatal(err)
+	}
+	_, field, _ := strings.Cut(want.String(), "\r\n")
+	for _, part := range []string{
+		field,
+		"name=\"typed\"; filename=\"a.png\"\r\nContent-Type: image/x-icon\r\n",
+		"name=\"any\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n",
+		"name=\"guessed\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n",
+	} {
+		if !strings.Contains(string(data), part) {
+			t.Errorf("missing %q in %q", part, data)
+		}
+	}
+}

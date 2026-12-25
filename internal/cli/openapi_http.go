@@ -26,6 +26,8 @@ func apiMultipartRequest(req *http.Request, in apiInput, partMedia map[string]st
 	var framing bytes.Buffer
 	writer := multipart.NewWriter(&framing)
 	quote := strings.NewReplacer(`\`, `\\`, `"`, "%22", "\r", "%0D", "\n", "%0A")
+	// A text field's name is escaped as writer.WriteField does it, a file's below.
+	fieldQuote := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 	fields := asAPI(in.body)
 	for _, name := range fields.keys {
 		if strings.ContainsAny(name, "\r\n") {
@@ -36,7 +38,7 @@ func apiMultipartRequest(req *http.Request, in apiInput, partMedia map[string]st
 			values = []any{fields.data[name]}
 		}
 		for _, v := range values {
-			headers := textproto.MIMEHeader{"Content-Disposition": {fmt.Sprintf(`form-data; name="%s"`, quote.Replace(name))}}
+			headers := textproto.MIMEHeader{"Content-Disposition": {fmt.Sprintf(`form-data; name="%s"`, fieldQuote.Replace(name))}}
 			// OpenAPI sends an object as JSON unless its encoding says otherwise. Without
 			// the label, servers that pick a parser by part, such as Spring, reject it.
 			media := partMedia[name]
@@ -83,6 +85,11 @@ func apiMultipartRequest(req *http.Request, in apiInput, partMedia map[string]st
 			media = "application/octet-stream"
 		}
 		media, _, _ = strings.Cut(media, ";")
+		// The spec knows the type better than the extension does, except that
+		// octet-stream only says the field takes any bytes.
+		if t := partMedia[name]; t != "" && t != "application/octet-stream" {
+			media = t
+		}
 		disposition := fmt.Sprintf(`form-data; name="%s"; filename="%s"`, quote.Replace(name), quote.Replace(filepath.Base(path)))
 		headers := textproto.MIMEHeader{"Content-Disposition": {disposition}, "Content-Type": {media}}
 		if _, err := writer.CreatePart(headers); err != nil {
