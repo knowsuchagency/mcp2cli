@@ -212,6 +212,33 @@ func TestConstAndConstUnionChoices(t *testing.T) {
 	}
 }
 
+func TestSchemaRefsIntoArraysAndEncoded(t *testing.T) {
+	tool := tool{InputSchema: json.RawMessage(`{"properties":{
+		"limit":{"anyOf":[{"type":"integer"},{"type":"null"}]},
+		"offset":{"$ref":"#/properties/limit/anyOf/0"},
+		"ids":{"$ref":"#/$defs/List%3Cint%3E"},
+		"missing":{"$ref":"#/properties/limit/anyOf/2"},
+		"padded":{"$ref":"#/properties/limit/anyOf/00"},
+		"broken":{"$ref":"#/$defs/%zz"}
+	},"$defs":{"List<int>":{"type":"array","items":{"type":"integer"}}}}`)}
+	params, err := tool.parameters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, err := arguments(params, []string{"--offset", "5", "--ids", "1,2", "--missing", "5", "--padded", "5", "--broken", "5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"broken":"5","ids":[1,2],"missing":"5","offset":5,"padded":"5"}`
+	if string(b) != want {
+		t.Fatalf("got %s, want %s", b, want)
+	}
+}
+
 func TestNullableAndConstEdges(t *testing.T) {
 	tool := tool{InputSchema: json.RawMessage(`{"properties":{
 		"cnull":{"anyOf":[{"const":"a"},{"const":null}]},

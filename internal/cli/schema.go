@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -121,14 +122,31 @@ func decode(data []byte, out any) error {
 	return d.Decode(out)
 }
 
-// lookupRef follows a local "#/..." reference, or returns nil.
+// lookupRef follows a local "#/..." reference, or returns nil. The fragment may
+// be percent-encoded, and a number selects an item of an array.
 func lookupRef(root object, ref string) object {
-	target := root
-	for _, key := range strings.Split(ref[2:], "/") {
-		key = strings.ReplaceAll(strings.ReplaceAll(key, "~1", "/"), "~0", "~")
-		target, _ = target[key].(object)
+	fragment, err := url.PathUnescape(ref[2:])
+	if err != nil {
+		return nil
 	}
-	return target
+	var target any = root
+	for _, key := range strings.Split(fragment, "/") {
+		key = strings.ReplaceAll(strings.ReplaceAll(key, "~1", "/"), "~0", "~")
+		switch current := target.(type) {
+		case object:
+			target = current[key]
+		case []any:
+			i, err := strconv.Atoi(key)
+			if err != nil || i < 0 || i >= len(current) || strconv.Itoa(i) != key {
+				return nil
+			}
+			target = current[i]
+		default:
+			return nil
+		}
+	}
+	found, _ := target.(object)
+	return found
 }
 
 // Only resolve the parts of JSON Schema used for CLI conversion. Never fetch
