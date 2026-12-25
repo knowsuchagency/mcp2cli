@@ -121,14 +121,16 @@ func decode(data []byte, out any) error {
 	return d.Decode(out)
 }
 
-// lookupRef follows a local "#/..." reference, or returns nil.
+// lookupRef follows a local "#/..." reference, or returns nil. A reference that
+// does not resolve when percent-decoded is retried as written, because some
+// servers leave a literal "%" in definition names.
 func lookupRef(root object, ref string) object {
-	target := root
-	for _, key := range strings.Split(ref[2:], "/") {
-		key = strings.ReplaceAll(strings.ReplaceAll(key, "~1", "/"), "~0", "~")
-		target, _ = target[key].(object)
+	target, ok := apiPointer(root, ref[2:])
+	if !ok {
+		target, _ = apiPointer(root, strings.ReplaceAll(ref[2:], "%", "%25"))
 	}
-	return target
+	found, _ := target.(object)
+	return found
 }
 
 // Only resolve the parts of JSON Schema used for CLI conversion. Never fetch

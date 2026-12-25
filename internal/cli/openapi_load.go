@@ -261,18 +261,26 @@ func loadAPISpec(o options) (*apiObject, error) {
 	return root, nil
 }
 
-func apiPointer(root *apiObject, fragment string) (any, bool) {
+// apiPointer follows a percent-encoded JSON pointer through an OpenAPI spec or a
+// tool schema.
+func apiPointer(root any, fragment string) (any, bool) {
 	decoded, err := url.PathUnescape(fragment)
 	if err != nil {
 		return nil, false
 	}
-	var v any = root
+	v := root
 	for _, token := range strings.Split(decoded, "/") {
 		k := strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~")
 		switch current := v.(type) {
 		case *apiObject:
 			var found bool
 			v, found = current.data[k]
+			if !found {
+				return nil, false
+			}
+		case object:
+			var found bool
+			v, found = current[k]
 			if !found {
 				return nil, false
 			}
