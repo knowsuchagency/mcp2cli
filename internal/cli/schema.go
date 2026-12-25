@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -122,28 +121,13 @@ func decode(data []byte, out any) error {
 	return d.Decode(out)
 }
 
-// lookupRef follows a local "#/..." reference, or returns nil. The fragment may
-// be percent-encoded, and a number selects an item of an array.
+// lookupRef follows a local "#/..." reference, or returns nil. A reference that
+// does not resolve when percent-decoded is retried as written, because some
+// servers leave a literal "%" in definition names.
 func lookupRef(root object, ref string) object {
-	fragment, err := url.PathUnescape(ref[2:])
-	if err != nil {
-		return nil
-	}
-	var target any = root
-	for _, key := range strings.Split(fragment, "/") {
-		key = strings.ReplaceAll(strings.ReplaceAll(key, "~1", "/"), "~0", "~")
-		switch current := target.(type) {
-		case object:
-			target = current[key]
-		case []any:
-			i, err := strconv.Atoi(key)
-			if err != nil || i < 0 || i >= len(current) || strconv.Itoa(i) != key {
-				return nil
-			}
-			target = current[i]
-		default:
-			return nil
-		}
+	target, ok := apiPointer(root, ref[2:])
+	if !ok {
+		target, _ = apiPointer(root, strings.ReplaceAll(ref[2:], "%", "%25"))
 	}
 	found, _ := target.(object)
 	return found

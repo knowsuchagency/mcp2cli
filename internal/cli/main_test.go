@@ -219,13 +219,20 @@ func TestSchemaRefsIntoArraysAndEncoded(t *testing.T) {
 		"ids":{"$ref":"#/$defs/List%3Cint%3E"},
 		"missing":{"$ref":"#/properties/limit/anyOf/2"},
 		"padded":{"$ref":"#/properties/limit/anyOf/00"},
-		"broken":{"$ref":"#/$defs/%zz"}
-	},"$defs":{"List<int>":{"type":"array","items":{"type":"integer"}}}}`)}
+		"broken":{"$ref":"#/$defs/%zz"},
+		"percent":{"$ref":"#/$defs/50%"},
+		"literal":{"$ref":"#/$defs/a%20b"},
+		"slash":{"$ref":"#/$defs/x%2Fy"},
+		"tilde":{"$ref":"#/$defs/a%7E1b"},
+		"loop":{"anyOf":[{"$ref":"#/properties/loop/anyOf/0"},{"type":"null"}]}
+	},"$defs":{"List<int>":{"type":"array","items":{"type":"integer"}},
+		"50%":{"type":"integer"},"a%20b":{"type":"integer"},"x%2Fy":{"type":"integer"},"a/b":{"type":"integer"}}}`)}
 	params, err := tool.parameters()
 	if err != nil {
 		t.Fatal(err)
 	}
-	values, err := arguments(params, []string{"--offset", "5", "--ids", "1,2", "--missing", "5", "--padded", "5", "--broken", "5"})
+	values, err := arguments(params, []string{"--offset", "5", "--ids", "1,2", "--missing", "5", "--padded", "5", "--broken", "5",
+		"--percent", "5", "--literal", "5", "--slash", "5", "--tilde", "5", "--loop", "5"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +240,7 @@ func TestSchemaRefsIntoArraysAndEncoded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"broken":"5","ids":[1,2],"missing":"5","offset":5,"padded":"5"}`
+	want := `{"broken":"5","ids":[1,2],"literal":5,"loop":"5","missing":"5","offset":5,"padded":"5","percent":5,"slash":5,"tilde":5}`
 	if string(b) != want {
 		t.Fatalf("got %s, want %s", b, want)
 	}
