@@ -28,6 +28,7 @@ type apiCommand struct {
 	hasBody                         bool
 	params                          []parameter
 	styles                          []apiStyle
+	partMedia                       map[string]string // Content-Type an encoding gives a multipart field.
 }
 
 type apiOperation struct {
@@ -295,6 +296,16 @@ func apiEncoding(p *apiObject, form bool) apiStyle {
 	return apiStyle{style, explode}
 }
 
+// apiPartMedia returns the media type an encoding gives a multipart field. A list
+// or a range such as image/* only says what is accepted, so it names none.
+func apiPartMedia(encoding *apiObject) string {
+	media := strings.TrimSpace(encoding.text("contentType"))
+	if strings.ContainsAny(media, ",*\r\n") {
+		return ""
+	}
+	return media
+}
+
 // apiBinary reports whether s is a file, or an array of files.
 func apiBinary(s *apiObject) bool {
 	return s.text("format") == "binary" || apiKind(s) == "array" && apiFlatten(s.child("items")).text("format") == "binary"
@@ -347,6 +358,12 @@ func (c *apiCommand) addBody(content *apiObject) {
 		var style apiStyle
 		if media == apiForm {
 			style = apiEncoding(encoding.child(name), true)
+		}
+		if t := apiPartMedia(encoding.child(name)); media == apiMultipart && t != "" {
+			if c.partMedia == nil {
+				c.partMedia = map[string]string{}
+			}
+			c.partMedia[name] = t
 		}
 		c.addParam(name, loc, prop.text("description"), slices.Contains(schema.array("required"), any(name)), prop, style)
 	}

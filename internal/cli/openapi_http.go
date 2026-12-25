@@ -22,9 +22,10 @@ type apiUpload struct {
 
 // Buffer only multipart framing and text fields. Section readers make large
 // uploads replayable for OAuth without buffering the files or sharing offsets.
-func apiMultipartRequest(req *http.Request, in apiInput, files *[]apiUpload) (string, error) {
+func apiMultipartRequest(req *http.Request, in apiInput, partMedia map[string]string, files *[]apiUpload) (string, error) {
 	var framing bytes.Buffer
 	writer := multipart.NewWriter(&framing)
+	quote := strings.NewReplacer(`\`, `\\`, `"`, "%22", "\r", "%0D", "\n", "%0A")
 	fields := asAPI(in.body)
 	for _, name := range fields.keys {
 		if strings.ContainsAny(name, "\r\n") {
@@ -35,7 +36,21 @@ func apiMultipartRequest(req *http.Request, in apiInput, files *[]apiUpload) (st
 			values = []any{fields.data[name]}
 		}
 		for _, v := range values {
-			if err := writer.WriteField(name, apiAtom(v)); err != nil {
+			headers := textproto.MIMEHeader{"Content-Disposition": {fmt.Sprintf(`form-data; name="%s"`, quote.Replace(name))}}
+			// OpenAPI sends an object as JSON unless its encoding says otherwise. Without
+			// the label, servers that pick a parser by part, such as Spring, reject it.
+			media := partMedia[name]
+			if _, ok := v.(*apiObject); ok && media == "" {
+				media = apiPlainJSON
+			}
+			if media != "" {
+				headers.Set("Content-Type", media)
+			}
+			part, err := writer.CreatePart(headers)
+			if err != nil {
+				return "", err
+			}
+			if _, err := io.WriteString(part, apiAtom(v)); err != nil {
 				return "", err
 			}
 		}
@@ -68,7 +83,6 @@ func apiMultipartRequest(req *http.Request, in apiInput, files *[]apiUpload) (st
 			media = "application/octet-stream"
 		}
 		media, _, _ = strings.Cut(media, ";")
-		quote := strings.NewReplacer(`\`, `\\`, `"`, "%22", "\r", "%0D", "\n", "%0A")
 		disposition := fmt.Sprintf(`form-data; name="%s"; filename="%s"`, quote.Replace(name), quote.Replace(filepath.Base(path)))
 		headers := textproto.MIMEHeader{"Content-Disposition": {disposition}, "Content-Type": {media}}
 		if _, err := writer.CreatePart(headers); err != nil {
@@ -188,7 +202,7 @@ func (c apiCommand) execute(o options, base string, args []string) error {
 				part.file.Close()
 			}
 		}()
-		media, err = apiMultipartRequest(req, in, &files)
+		media, err = apiMultipartRequest(req, in, c.partMedia, &files)
 		if err != nil {
 			return err
 		}

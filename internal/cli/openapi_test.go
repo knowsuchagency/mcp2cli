@@ -143,7 +143,7 @@ func TestAPIMultipartFileArray(t *testing.T) {
 	}
 	req := &http.Request{}
 	var uploads []apiUpload
-	media, err := apiMultipartRequest(req, input, &uploads)
+	media, err := apiMultipartRequest(req, input, nil, &uploads)
 	for _, upload := range uploads {
 		t.Cleanup(func() { upload.file.Close() })
 	}
@@ -238,7 +238,7 @@ func TestAPIMultipartReplay(t *testing.T) {
 		}
 		req := &http.Request{}
 		var uploads []apiUpload
-		media, err := apiMultipartRequest(req, input, &uploads)
+		media, err := apiMultipartRequest(req, input, nil, &uploads)
 		for _, upload := range uploads {
 			t.Cleanup(func() { upload.file.Close() })
 		}
