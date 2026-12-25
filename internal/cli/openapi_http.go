@@ -193,7 +193,9 @@ func (c apiCommand) execute(o options, base string, args []string) error {
 			return err
 		}
 	}
-	if req.Header.Get("Content-Type") == "" {
+	// Only a body that is sent gets a Content-Type. Fastify, for one, rejects
+	// an empty body labelled as JSON.
+	if req.Body != nil && req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", media)
 	}
 	if len(cookies) > 0 {

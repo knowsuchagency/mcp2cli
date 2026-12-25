@@ -635,6 +635,18 @@ def test_transport_fields_alone_do_not_create_a_body(send, method):
     assert data["trace"] == "abc123"
 
 
+@pytest.mark.parametrize("method", ["get", "post", "delete"])
+@pytest.mark.parametrize("has_request_body", [False, True])
+def test_request_without_a_body_has_no_content_type(send, method, has_request_body):
+    spec = _collision_spec(("/items/1", method, "touchItem"))
+    if has_request_body:
+        spec["paths"]["/items/1"][method]["requestBody"] = {"content": {"application/json": {
+            "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+        }}}
+    data = send(spec, "touch-item")
+    assert (data["method"], data["body"], data["type"]) == (method.upper(), "", None)
+
+
 # ---------------------------------------------------------------------------
 # Wire-level checks against a server with a strict body schema
 # ---------------------------------------------------------------------------
