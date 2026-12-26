@@ -131,6 +131,36 @@ def test_all_of_body_sent_from_stdin(tmp_path, body_endpoint):
     assert json.loads(result.stdout)["body"] == {"name": "rex", "tag": "dog"}
 
 
+READ_ONLY_BODY = {
+    "type": "object",
+    "required": ["id", "name", "status"],
+    "properties": {
+        "id": {"type": "integer", "readOnly": True},
+        "name": {"type": "string", "readOnly": False},
+        "status": {"allOf": [{"type": "string"}], "readOnly": True},
+        "secret": {"type": "string", "writeOnly": True},
+    },
+}
+
+
+@pytest.mark.parametrize("media", [
+    "application/json", "application/x-www-form-urlencoded", "multipart/form-data",
+])
+def test_read_only_fields_have_no_flag(tmp_path, media):
+    spec = _spec("http://unused", READ_ONLY_BODY)
+    content = spec["paths"]["/pets"]["post"]["requestBody"]["content"]
+    content[media] = content.pop("application/json")
+    params = _params(tmp_path, spec)
+    assert {name: p["required"] for name, p in params.items()} == {"name": True, "secret": False}
+
+
+def test_read_only_fields_can_be_sent_as_json(tmp_path, body_endpoint):
+    spec = _spec(body_endpoint, READ_ONLY_BODY)
+    result = _run(tmp_path, spec, "create-pet", "--name", "rex", "--req-json", '{"id": 7}')
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["body"] == {"id": 7, "name": "rex"}
+
+
 @pytest.mark.parametrize(
     "body_schema,payload",
     [
