@@ -173,6 +173,11 @@ func parseOptions(args []string) (options, []string, error) {
 			return o, nil, errors.New("invalid env format: expected KEY=VALUE")
 		}
 	}
+	for _, pair := range o.promptArgs {
+		if !strings.Contains(pair, "=") {
+			return o, nil, fmt.Errorf("invalid prompt-arg format: expected KEY=VALUE, got %q", pair)
+		}
+	}
 	o.oauth = o.oauth || o.oauthID != "" || o.oauthSecret != ""
 	if o.authAction != "" && !o.oauth {
 		return o, nil, fmt.Errorf("--%s requires --oauth or --oauth-client-id", o.authAction)
