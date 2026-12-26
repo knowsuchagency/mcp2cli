@@ -503,3 +503,40 @@ def test_null_field_without_errors_is_not_a_failure(graphql_endpoint, graphql_sc
     assert result.returncode == 0
     assert json.loads(result.stdout) is None
     assert result.stderr == ""
+
+
+_NULLABLE_SCHEMA = {
+    "queryType": {"name": "Query"},
+    "mutationType": {"name": "Mutation"},
+    "types": [
+        {"name": "Query", "fields": []},
+        {"name": "Mutation", "fields": [
+            _field("updateTask", _named("SCALAR", "Boolean"),
+                   _arg("id", _non_null(_named("SCALAR", "ID"))),
+                   _arg("assignee", _named("SCALAR", "ID")),
+                   _arg("points", _INT),
+                   _arg("done", _named("SCALAR", "Boolean")),
+                   _arg("labels", _list_of(_non_null(_STRING))),
+                   _arg("state", _named("ENUM", "State"))),
+        ]},
+        {"name": "State", "enumValues": [{"name": "OPEN"}, {"name": "CLOSED"}]},
+    ],
+}
+
+
+@pytest.mark.parametrize("name, notation", [
+    ("assignee", "ID"), ("points", "Int"), ("done", "Boolean"),
+    ("labels", "[String!]"), ("state", "State"),
+])
+def test_null_clears_a_nullable_argument(operation, name, notation):
+    payload = operation(_NULLABLE_SCHEMA, "update-task", "--id", "null", f"--{name}", "null")
+    assert payload["variables"] == {"id": "null", name: None}
+    assert payload["query"].startswith(f"mutation($id: ID!, ${name}: {notation}) ")
+
+
+def test_help_marks_nullable_arguments(graphql_endpoint):
+    run, _ = graphql_endpoint
+    lines = run(_NULLABLE_SCHEMA, "update-task", "--help").stdout.splitlines()
+    flags = {line.split()[0]: line for line in lines if line.startswith("  --")}
+    assert "(or null)" not in flags["--id"]
+    assert flags["--state"].endswith("[OPEN CLOSED] (or null)")
