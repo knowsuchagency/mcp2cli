@@ -31,6 +31,22 @@ func termSafe(s string) string {
 	}, s)
 }
 
+// termSafeJSON escapes the control characters the JSON encoder leaves alone,
+// DEL and U+0080 to U+009F. A terminal can take U+009B for the start of an
+// escape sequence. In JSON they only occur inside strings, so the value stays
+// the same.
+func termSafeJSON(data []byte) []byte {
+	var out []byte
+	for _, r := range string(data) {
+		if r >= 0x7f && r <= 0x9f {
+			out = fmt.Appendf(out, `\u%04x`, r)
+		} else {
+			out = utf8.AppendRune(out, r)
+		}
+	}
+	return out
+}
+
 func isTerminal(f *os.File) bool {
 	info, err := f.Stat()
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
@@ -95,12 +111,28 @@ func (o options) httpResult(resp *http.Response) error {
 	return o.writeResult(string(data))
 }
 func (o options) emit(v any) error {
-	enc := json.NewEncoder(os.Stdout)
+	data, err := o.encode(v, isTerminal(os.Stdout))
+	if err != nil {
+		return err
+	}
+	_, err = os.Stdout.Write(data)
+	return err
+}
+
+func (o options) encode(v any, terminal bool) ([]byte, error) {
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false)
-	if o.pretty || (isTerminal(os.Stdout) && !o.raw) {
+	if o.pretty || (terminal && !o.raw) {
 		enc.SetIndent("", "  ")
 	}
-	return enc.Encode(v)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	if terminal {
+		return termSafeJSON(out.Bytes()), nil
+	}
+	return out.Bytes(), nil
 }
 func limit(n, length int) int {
 	if n < 0 {
@@ -142,6 +174,9 @@ func (o options) writeResult(data any) error {
 		}
 		cmd.Stdin = bytes.NewReader(raw)
 		if text, err := cmd.Output(); err == nil && utf8.Valid(text) {
+			if isTerminal(os.Stdout) {
+				text = []byte(termSafe(string(text)))
+			}
 			_, err = os.Stdout.Write(text)
 			return err
 		}
