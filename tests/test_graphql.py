@@ -288,6 +288,34 @@ def test_typed_variables_and_declarations(operation):
     )
 
 
+_ENUM_LIST_SCHEMA = {
+    "queryType": {"name": "Query"},
+    "types": [
+        {"name": "Query", "fields": [
+            _field("find", _STRING,
+                   _arg("statuses", _non_null(_list_of(_non_null(_named("ENUM", "Status"))))),
+                   _arg("matrix", _list_of(_list_of(_named("ENUM", "Status"))))),
+        ]},
+        {"name": "Status", "enumValues": [{"name": "ACTIVE"}, {"name": "BANNED"}]},
+    ],
+}
+
+
+def test_enum_lists_show_and_check_their_choices(graphql_endpoint, operation):
+    run, requests = graphql_endpoint
+    command, = json.loads(run(_ENUM_LIST_SCHEMA, "--list", "--json").stdout)
+    params = {p["name"]: p for p in command["parameters"]}
+    assert params["statuses"]["choices"] == ["ACTIVE", "BANNED"]
+    # The items of a list of lists are lists.
+    assert "choices" not in params["matrix"]
+    result = run(_ENUM_LIST_SCHEMA, "find", "--statuses", "ACTIVE,GONE")
+    assert result.returncode != 0
+    assert "invalid choice for --statuses: GONE" in result.stderr
+    assert requests == []
+    payload = operation(_ENUM_LIST_SCHEMA, "find", "--statuses", "BANNED,ACTIVE", "--matrix", '[["ACTIVE"]]')
+    assert payload["variables"] == {"statuses": ["BANNED", "ACTIVE"], "matrix": [["ACTIVE"]]}
+
+
 @pytest.mark.parametrize("text", ['{"a": 1}', "[1, 2]", ' {"a": 1}'])
 def test_string_and_id_preserve_json_text(operation, text):
     payload = operation(_FLAG_SCHEMA, "find", "--name", "A", "--tags", "[]",

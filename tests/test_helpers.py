@@ -246,6 +246,28 @@ def test_tool_refs_and_nullable_metadata(schema_server):
     assert raw["$defs"] == defs and raw["properties"] == props
 
 
+def test_list_items_show_and_check_their_choices(schema_server):
+    source = schema_server("probe", properties={
+        "colors": {"type": "array", "items": {"$ref": "#/$defs/Color"}},
+        "sizes": {"type": "array", "items": {"type": "integer", "enum": [1, 2]}},
+        "levels": {"type": "array", "items": {"enum": ["auto", 1]}},
+        "gaps": {"type": "array", "items": {"anyOf": [{"$ref": "#/$defs/Color"}, {"type": "null"}]}},
+    }, defs={"Color": {"type": "string", "enum": ["red", "blue"]}})
+    [row] = json.loads(run(*source, "--list", "--json").stdout)
+    assert {p["name"]: p["choices"] for p in row["parameters"]} == {
+        "colors": ["red", "blue"], "sizes": [1, 2], "levels": ["auto", 1], "gaps": ["red", "blue"],
+    }
+    assert "colors (JSON array) [red blue]" in run(*source, "probe", "--help").stdout
+    result = run(*source, "probe", "--colors", "blue,red", "--sizes", "2", "--levels", "auto,1", "--gaps", '["red",null]')
+    assert json.loads(result.stdout) == {
+        "colors": ["blue", "red"], "sizes": [2], "levels": ["auto", 1], "gaps": ["red", None],
+    }
+    for flag, value, item in [("--colors", "red,green", "green"), ("--sizes", "[1,3]", "3"), ("--levels", "2", "2")]:
+        result = subprocess.run([*CLI, *source, "probe", flag, value], capture_output=True, encoding="utf-8", timeout=20)
+        assert result.returncode != 0
+        assert f"invalid choice for {flag}: {item}" in result.stderr
+
+
 def test_openapi_pointer_decoding_and_diagnostics(tmp_path):
     methods = ["get", "post", "put", "patch", "delete", "options", "head", "trace"]
     missing = {"$ref": "#/nope"}
