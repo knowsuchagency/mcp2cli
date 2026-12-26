@@ -176,6 +176,44 @@ def test_all_of_property_keeps_its_type(tmp_path, body_endpoint):
     assert json.loads(result.stdout)["body"] == {"owner": {"tag": "dog"}}
 
 
+def _multipart_spec(body_schema):
+    spec = _spec("http://unused", {})
+    content = spec["paths"]["/pets"]["post"]["requestBody"]["content"]
+    content.clear()
+    content["multipart/form-data"] = {"schema": body_schema}
+    spec["components"]["schemas"]["Upload"] = {
+        "type": "object",
+        "required": ["file"],
+        "properties": {"file": {"type": "string", "format": "binary"}},
+    }
+    return spec
+
+
+def test_all_of_multipart_body_gets_file_flags(tmp_path):
+    body = {
+        "allOf": [
+            {"$ref": "#/components/schemas/Upload"},
+            {"type": "object", "properties": {"caption": {"type": "string"}}},
+        ]
+    }
+    params = _params(tmp_path, _multipart_spec(body))
+    assert set(params) == {"file", "caption"}
+    assert params["file"]["location"] == "file"
+    assert params["file"]["required"]
+    assert params["caption"]["location"] == "body"
+
+
+def test_get_body_gets_no_whole_body_input(tmp_path):
+    spec = _spec("http://unused", {"type": "array", "items": {"type": "string"}})
+    operation = spec["paths"]["/pets"].pop("post")
+    spec["paths"]["/pets"]["get"] = operation
+    result = _run(tmp_path, spec, "create-pet", "--help")
+    assert result.returncode == 0, result.stderr
+    assert "create-pet" in result.stdout
+    assert "--req-json" not in result.stdout
+    assert "--stdin" not in result.stdout
+
+
 NULLABLE_BODY = {
     "type": "object",
     "properties": {
@@ -236,41 +274,3 @@ def test_nullable_body_flags_are_marked(tmp_path):
     content = spec["paths"]["/pets"]["post"]["requestBody"]["content"]
     content["application/x-www-form-urlencoded"] = content.pop("application/json")
     assert not any(p.get("nullable") for p in _params(tmp_path, spec).values())
-
-
-def _multipart_spec(body_schema):
-    spec = _spec("http://unused", {})
-    content = spec["paths"]["/pets"]["post"]["requestBody"]["content"]
-    content.clear()
-    content["multipart/form-data"] = {"schema": body_schema}
-    spec["components"]["schemas"]["Upload"] = {
-        "type": "object",
-        "required": ["file"],
-        "properties": {"file": {"type": "string", "format": "binary"}},
-    }
-    return spec
-
-
-def test_all_of_multipart_body_gets_file_flags(tmp_path):
-    body = {
-        "allOf": [
-            {"$ref": "#/components/schemas/Upload"},
-            {"type": "object", "properties": {"caption": {"type": "string"}}},
-        ]
-    }
-    params = _params(tmp_path, _multipart_spec(body))
-    assert set(params) == {"file", "caption"}
-    assert params["file"]["location"] == "file"
-    assert params["file"]["required"]
-    assert params["caption"]["location"] == "body"
-
-
-def test_get_body_gets_no_whole_body_input(tmp_path):
-    spec = _spec("http://unused", {"type": "array", "items": {"type": "string"}})
-    operation = spec["paths"]["/pets"].pop("post")
-    spec["paths"]["/pets"]["get"] = operation
-    result = _run(tmp_path, spec, "create-pet", "--help")
-    assert result.returncode == 0, result.stderr
-    assert "create-pet" in result.stdout
-    assert "--req-json" not in result.stdout
-    assert "--stdin" not in result.stdout
