@@ -176,6 +176,23 @@ def test_all_of_property_keeps_its_type(tmp_path, body_endpoint):
     assert json.loads(result.stdout)["body"] == {"owner": {"tag": "dog"}}
 
 
+def test_all_of_array_items_keep_their_type(tmp_path, body_endpoint):
+    body = {
+        "type": "object",
+        "properties": {
+            "ids": {"type": "array", "items": {"allOf": [{"type": "integer"}]}},
+            "flags": {
+                "type": "array",
+                "items": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
+            },
+        },
+    }
+    spec = _spec(body_endpoint, body)
+    result = _run(tmp_path, spec, "create-pet", "--ids", "1,2", "--flags", "true,false")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["body"] == {"ids": [1, 2], "flags": [True, False]}
+
+
 def _multipart_spec(body_schema):
     spec = _spec("http://unused", {})
     content = spec["paths"]["/pets"]["post"]["requestBody"]["content"]
