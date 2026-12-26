@@ -439,10 +439,65 @@ _INTERFACE_SCHEMA = {
 
 
 def test_interface_children_get_their_common_fields(operation):
-    # A union has no fields of its own to select.
+    # The members of this union are not known, so there is nothing to select.
     assert operation(_INTERFACE_SCHEMA, "pull-request")["query"] == (
         "query { pullRequest { title author { login avatarUrl } reviewers { login avatarUrl } } }"
     )
+
+
+_RESULT_TYPE = _named("UNION", "Result")
+_UNION_SCHEMA = {
+    "queryType": {"name": "Query"},
+    "types": [
+        {"name": "Query", "fields": [
+            _field("search", _list_of(_RESULT_TYPE)),
+            _field("mention", _named("OBJECT", "Mention")),
+            _field("results", _named("OBJECT", "ResultConnection")),
+            _field("setting", _named("UNION", "Setting")),
+        ]},
+        {"name": "Mention", "fields": [_field("at", _STRING), _field("source", _RESULT_TYPE)]},
+        {"name": "ResultConnection", "fields": [
+            _field("edges", _list_of(_named("OBJECT", "ResultEdge"))),
+        ]},
+        {"name": "ResultEdge", "fields": [_field("node", _RESULT_TYPE)]},
+        {"name": "Result", "fields": None,
+         "possibleTypes": [{"name": "User"}, {"name": "Repository"}]},
+        {"name": "User", "fields": [
+            _field("id", _non_null(_INT)),
+            _field("name", _STRING),
+            _field("login", _STRING),
+            _field("isFollowing", _STRING, _arg("login", _non_null(_STRING))),
+            _field("url", _STRING),
+            _field("owner", _named("OBJECT", "User")),
+        ]},
+        {"name": "Repository", "fields": [
+            _field("url", _STRING),
+            _field("id", _non_null(_INT)),
+            # Not the type of User.name, so the two cannot share a selection.
+            _field("name", _non_null(_STRING)),
+            _field("isFollowing", _STRING, _arg("login", _non_null(_STRING))),
+            _field("owner", _named("OBJECT", "User")),
+        ]},
+        {"name": "Setting", "fields": None,
+         "possibleTypes": [{"name": "Switch"}, {"name": "Level"}]},
+        {"name": "Switch", "fields": [_field("on", _STRING)]},
+        {"name": "Level", "fields": [_field("level", _INT)]},
+    ],
+}
+
+
+_RESULT_FIELDS = "{ __typename ... on User { url id } ... on Repository { url id } }"
+
+
+@pytest.mark.parametrize("command, document", [
+    ("search", f"query {{ search {_RESULT_FIELDS} }}"),
+    ("mention", f"query {{ mention {{ at source {_RESULT_FIELDS} }} }}"),
+    ("results", f"query {{ results {{ edges {{ node {_RESULT_FIELDS} }} }} }}"),
+    # The members have no field in common.
+    ("setting", "query { setting { __typename } }"),
+])
+def test_union_gets_the_fields_its_members_share(operation, command, document):
+    assert operation(_UNION_SCHEMA, command)["query"] == document
 
 
 def test_selection_skips_fields_requiring_arguments(operation):
