@@ -168,7 +168,16 @@ func (o options) rank(rows []object) {
 	})
 }
 
-func (o options) allowed(name, method string) bool {
+// filtered reports whether a baked tool limits its commands by name.
+func (o options) filtered() bool {
+	include, _ := o.baked["include"].([]any)
+	exclude, _ := o.baked["exclude"].([]any)
+	return len(include)+len(exclude) > 0
+}
+
+// allowed applies the filters of a baked tool to a command. A pattern can match its
+// name or one of its other names.
+func (o options) allowed(name, method string, others ...string) bool {
 	if o.baked == nil {
 		return true
 	}
@@ -185,8 +194,11 @@ func (o options) allowed(name, method string) bool {
 				}
 				continue
 			}
-			if ok, _ := path.Match(strings.ReplaceAll(pattern, "[!", "[^"), name); ok {
-				return true
+			pattern = strings.ReplaceAll(pattern, "[!", "[^")
+			for _, name := range append(others, name) {
+				if ok, _ := path.Match(pattern, name); ok {
+					return true
+				}
 			}
 		}
 		return false

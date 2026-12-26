@@ -404,6 +404,8 @@ Filtering options:
 - `--exclude` — comma-separated glob patterns to blacklist tools (e.g. `"delete-*"`)
 - `--methods` — comma-separated HTTP methods to allow (e.g. `"GET,POST"`, OpenAPI only)
 
+A GraphQL query and mutation with the same name are listed as `query-NAME` and `mutation-NAME`. A pattern can match either form, so `delete-*` also covers `mutation-delete-user`. Many GraphQL APIs put the verb last, as in `user-delete`, so check the result with `--list`.
+
 Configs are stored in `~/.config/mcp2cli/baked.json`. Override with `MCP2CLI_CONFIG_DIR`.
 
 `bake show` masks the credential values it knows about — the OAuth client secret and every `--auth-header` value — while leaving `env:`/`file:` references readable so the config stays diagnosable. Values baked in with `--env` are printed as stored, so scrub those before pasting the output if an env var carries a token.
