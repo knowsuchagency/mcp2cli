@@ -173,6 +173,23 @@ func apiValue(raw, kind, item string) (any, error) {
 	return raw, nil
 }
 
+// apiChoice returns the choice that v stands for, and whether there is one. A
+// flag that is not a number or a boolean by type is text, which can also spell
+// one of the numbers and booleans among its choices.
+func apiChoice(choices []any, v any) (any, bool) {
+	i := slices.IndexFunc(choices, func(c any) bool { return apiEqual(c, v) })
+	if text, ok := v.(string); ok && i < 0 {
+		i = slices.IndexFunc(choices, func(c any) bool {
+			b, ok := c.(bool)
+			return ok && text == strconv.FormatBool(b) || apiEqual(c, json.Number(text))
+		})
+	}
+	if i < 0 {
+		return nil, false
+	}
+	return choices[i], true
+}
+
 type apiInput struct {
 	flags object
 	body  any
@@ -269,8 +286,15 @@ func (c apiCommand) parse(args []string) (apiInput, error) {
 		if err != nil {
 			return in, usageError("argument %s: %s", option, err)
 		}
-		if len(p.Choices) > 0 && !slices.ContainsFunc(p.Choices, func(choice any) bool { return apiEqual(choice, v) }) {
-			return in, usageError("argument %s: invalid choice: %s", option, raw)
+		if len(p.Choices) > 0 {
+			choice, ok := apiChoice(p.Choices, v)
+			if !ok {
+				return in, usageError("argument %s: invalid choice: %s", option, raw)
+			}
+			// A flag with a type keeps its value, as it is what the schema asks for.
+			if p.kind == "" {
+				v = choice
+			}
 		}
 		if err := set(p, v); err != nil {
 			return in, err
