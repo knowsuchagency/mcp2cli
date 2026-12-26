@@ -257,7 +257,7 @@ func (types graphqlTypes) selection(t *graphqlRef, parents ...string) string {
 		switch {
 		case child.Kind == "SCALAR" || child.Kind == "ENUM":
 			fields = append(fields, f.Name)
-		case node || child.Kind == "OBJECT" && len(parents) == 0:
+		case node || (child.Kind == "OBJECT" || child.Kind == "INTERFACE") && len(parents) == 0:
 			nested := types.selection(child, append(parents, t.Name)...)
 			if nested == "" && node {
 				nested = "{ __typename }"
