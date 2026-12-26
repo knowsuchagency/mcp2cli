@@ -362,6 +362,8 @@ mcp2cli --graphql https://api.example.com/graphql --auth-header "Authorization:B
 
 mcp2cli introspects the endpoint, discovers queries and mutations, auto-generates selection sets, and constructs parameterized queries with proper variable declarations. No SDL parsing, no code generation — just point and run.
 
+For an argument that can be `null`, `--help` marks its flag `(or null)` and `--name null` sends `null`, for example to clear a field in a mutation. Without the flag the argument is left out. To send the text `"null"` instead, use `--req-json '{"name": "null"}'`.
+
 ### Bake mode — save connection settings
 
 Tired of repeating `--spec`/`--mcp`/`--mcp-stdio` plus auth flags on every invocation? Bake them into a named configuration:

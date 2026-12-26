@@ -217,6 +217,9 @@ func (c graphqlCommand) parameters(types graphqlTypes) []parameter {
 				}
 			}
 		}
+		// An argument left out and one set to null differ, as in a mutation that
+		// clears a field.
+		p.Nullable = arg.Type.Kind != "NON_NULL"
 		params[i] = p
 	}
 	allocateParamNames(params, "help", "stdin", "req-json")
