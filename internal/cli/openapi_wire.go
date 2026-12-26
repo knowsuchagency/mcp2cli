@@ -68,6 +68,21 @@ func apiPathAtom(s string) string {
 	return apiQuote(s)
 }
 
+// apiDelimiter returns what a style puts between the items of an array, or "" if
+// it has no delimiter of its own. OpenAPI 3 has two such styles, for queries and
+// forms. The others are the collectionFormat values of Swagger 2, for any location.
+func apiDelimiter(style string) string {
+	switch style {
+	case "spaceDelimited", "ssv":
+		return " "
+	case "pipeDelimited", "pipes":
+		return "|"
+	case "tsv":
+		return "\t"
+	}
+	return ""
+}
+
 // Path and header simple style share the same delimiters. Escape each atom
 // before introducing separators so a slash, comma or '=' remains user data.
 func apiSimple(name string, value any, style apiStyle, path bool) string {
@@ -75,7 +90,13 @@ func apiSimple(name string, value any, style apiStyle, path bool) string {
 	if path {
 		encode = apiPathAtom
 		name = encode(name)
-	} else {
+	}
+	sep := ","
+	switch style.style {
+	case "ssv", "tsv", "pipes":
+		sep = encode(apiDelimiter(style.style))
+	}
+	if !path {
 		style.style = "simple"
 	}
 	var parts []string
@@ -129,7 +150,7 @@ func apiSimple(name string, value any, style apiStyle, path bool) string {
 		}
 		return ";" + name + "=" + text
 	default:
-		return strings.Join(parts, ",")
+		return strings.Join(parts, sep)
 	}
 }
 
@@ -176,12 +197,10 @@ func apiCookies(name string, value any, style apiStyle) []string {
 func apiQuery(name string, value any, style apiStyle) string {
 	encoded := apiQuote(name)
 	var parts []string
-	sep := ","
-	switch style.style {
-	case "spaceDelimited":
-		sep = "%20"
-	case "pipeDelimited":
-		sep = "%7C"
+	sep := apiQuote(apiDelimiter(style.style))
+	repeat := style.explode || style.style != "form" && sep == ""
+	if sep == "" {
+		sep = ","
 	}
 	switch v := value.(type) {
 	case *apiObject:
@@ -204,7 +223,6 @@ func apiQuery(name string, value any, style apiStyle) string {
 			return strings.Join(parts, "&")
 		}
 	case []any:
-		repeat := style.explode || style.style != "form" && style.style != "spaceDelimited" && style.style != "pipeDelimited"
 		for _, item := range v {
 			if item == nil {
 				continue
@@ -246,13 +264,7 @@ func apiDeepFields(fields *apiObject, name string, value any) {
 
 // apiDelimited joins a non-exploded form field with the delimiter of its style.
 func apiDelimited(name string, value any, style apiStyle) string {
-	sep := ""
-	switch style.style {
-	case "spaceDelimited":
-		sep = " "
-	case "pipeDelimited":
-		sep = "|"
-	}
+	sep := apiDelimiter(style.style)
 	items, ok := value.([]any)
 	if !ok || sep == "" {
 		return apiSimple(name, value, style, false)
