@@ -297,9 +297,27 @@ func apiPointer(root any, fragment string) (any, bool) {
 	return v, true
 }
 
+// apiDescribed returns v with its own description. The target of a reference is
+// shared, so it stays as it is.
+func apiDescribed(v any, desc string) any {
+	target, ok := v.(*apiObject)
+	if !ok {
+		return v
+	}
+	out := &apiObject{}
+	for _, k := range target.keys {
+		out.set(k, target.data[k])
+	}
+	out.set("description", desc)
+	return out
+}
+
 // Resolve the operation graph once. Share targets instead of cloning each
 // subtree; leave back-edges and external references unresolved.
 func resolveAPIRefs(root *apiObject) {
+	// Before OpenAPI 3.1, anything beside a $ref is ignored.
+	version := fmt.Sprint(root.data["openapi"])
+	siblings := strings.HasPrefix(version, "3.") && !strings.HasPrefix(version, "3.0")
 	warned := map[string]bool{}
 	active := map[*apiObject]bool{}
 	activeArrays := map[*any]bool{}
@@ -335,6 +353,9 @@ func resolveAPIRefs(root *apiObject) {
 					return n
 				}
 				v = walk(target, operation)
+				if desc := n.text("description"); siblings && desc != "" {
+					v = apiDescribed(v, desc)
+				}
 			} else {
 				for _, key := range n.keys {
 					if operation && (key == "responses" || key == "callbacks") {
