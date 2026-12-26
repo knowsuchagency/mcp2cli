@@ -16,7 +16,7 @@ def body_endpoint():
         def do_POST(self):
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length) or b"null")
-            payload = json.dumps({"body": body}).encode()
+            payload = json.dumps({"body": body, "type": self.headers.get("Content-Type")}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
@@ -156,6 +156,46 @@ def test_body_without_properties_still_accepts_json(
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["body"] == payload
+
+
+PET = {"type": "object", "properties": {"name": {"type": "string"}}}
+FILE = {"type": "string", "format": "binary"}
+
+
+@pytest.mark.parametrize(
+    "content,sent_as,has_flags",
+    [
+        ({"*/*": {"schema": PET}}, "application/json", True),
+        ({"application/*": {"schema": PET}}, "application/json", True),
+        (
+            {"*/*": {"schema": PET}, "application/merge-patch+json": {"schema": PET}},
+            "application/merge-patch+json",
+            True,
+        ),
+        ({"application/json": {}}, "application/json", False),
+        ({"application/json": {"schema": {}}}, "application/json", False),
+        ({"application/json": {}, "text/json": {}, "*/*": {"schema": PET}}, "application/json", True),
+    ],
+)
+def test_media_types_that_take_json(tmp_path, body_endpoint, content, sent_as, has_flags):
+    spec = _spec(body_endpoint, {})
+    spec["paths"]["/pets"]["post"]["requestBody"]["content"] = content
+    assert set(_params(tmp_path, spec)) == ({"name"} if has_flags else set())
+    result = _run(tmp_path, spec, "create-pet", "--req-json", '{"name": "rex"}')
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"body": {"name": "rex"}, "type": sent_as}
+
+
+@pytest.mark.parametrize("content", [
+    {"*/*": {"schema": FILE}},
+    {"application/xml": {"schema": PET}},
+])
+def test_media_types_that_take_no_json(tmp_path, content):
+    spec = _spec("http://unused", {})
+    spec["paths"]["/pets"]["post"]["requestBody"]["content"] = content
+    result = _run(tmp_path, spec, "create-pet", "--req-json", "{}")
+    assert result.returncode == 2
+    assert "unrecognized arguments: --req-json" in result.stderr
 
 
 def test_all_of_property_keeps_its_type(tmp_path, body_endpoint):

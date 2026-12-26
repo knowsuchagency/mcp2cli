@@ -317,21 +317,40 @@ func isAPIJSON(media string) bool {
 	return base == apiPlainJSON || strings.HasPrefix(base, "application/") && strings.HasSuffix(base, "+json")
 }
 
+// apiJSONBody picks the media type to send a JSON body as, and its schema, or
+// returns "" if the operation takes no JSON. An entry without a schema takes any
+// JSON, but one with a schema tells more.
+func apiJSONBody(content *apiObject) (string, *apiObject) {
+	media, schema := "", &apiObject{}
+	consider := func(name, sent string) {
+		entry, ok := content.data[name]
+		if !ok || len(schema.keys) > 0 {
+			return
+		}
+		if s := apiFlatten(asAPI(entry).child("schema")); media == "" || len(s.keys) > 0 {
+			media, schema = sent, s
+		}
+	}
+	consider(apiPlainJSON, apiPlainJSON)
+	for _, name := range content.keys {
+		if isAPIJSON(name) {
+			consider(name, name)
+		}
+	}
+	// A range such as */* includes JSON, unless the body is a file.
+	for _, name := range []string{"application/*", "*/*"} {
+		if !apiBinary(apiFlatten(content.child(name).child("schema"))) {
+			consider(name, apiPlainJSON)
+		}
+	}
+	return media, schema
+}
+
 func (c *apiCommand) addBody(content *apiObject) {
 	mp := apiFlatten(content.child(apiMultipart).child("schema"))
 	props := mp.child("properties")
 	binary := slices.ContainsFunc(props.keys, func(k string) bool { return apiBinary(apiNullable(apiFlatten(props.child(k)))) })
-	media := apiPlainJSON
-	schema := apiFlatten(content.child(media).child("schema"))
-	if len(schema.keys) == 0 {
-		for _, t := range content.keys {
-			if isAPIJSON(t) {
-				media = t
-				schema = apiFlatten(content.child(t).child("schema"))
-				break
-			}
-		}
-	}
+	media, schema := apiJSONBody(content)
 	switch {
 	case binary:
 		schema, media = mp, apiMultipart
@@ -339,10 +358,11 @@ func (c *apiCommand) addBody(content *apiObject) {
 	case len(props.keys) > 0:
 		schema, media = mp, apiMultipart
 	default:
-		media = apiForm
-		schema = apiFlatten(content.child(media).child("schema"))
+		if form := apiFlatten(content.child(apiForm).child("schema")); len(form.keys) > 0 {
+			schema, media = form, apiForm
+		}
 	}
-	if len(schema.keys) == 0 {
+	if media == "" {
 		return
 	}
 	c.media = media
