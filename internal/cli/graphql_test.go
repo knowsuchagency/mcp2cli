@@ -135,3 +135,26 @@ func TestGraphQLFieldErrors(t *testing.T) {
 		t.Fatalf("partial data = %v, %v", got, err)
 	}
 }
+
+func TestGraphQLRequiredArguments(t *testing.T) {
+	var field graphqlField
+	err := decode([]byte(`{"name":"search", "args":[
+		{"name":"id", "type":{"kind":"NON_NULL", "ofType":{"kind":"SCALAR","name":"ID"}}},
+		{"name":"tags", "type":{"kind":"NON_NULL", "ofType":{"kind":"LIST", "ofType":{"kind":"SCALAR","name":"String"}}}},
+		{"name":"labels", "type":{"kind":"LIST", "ofType":{"kind":"NON_NULL", "ofType":{"kind":"SCALAR","name":"String"}}}},
+		{"name":"first", "type":{"kind":"NON_NULL", "ofType":{"kind":"SCALAR","name":"Int"}}, "defaultValue":"10"},
+		{"name":"after", "type":{"kind":"SCALAR","name":"String"}}
+	]}`), &field)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var required []string
+	for _, p := range (graphqlCommand{field: &field}).parameters(nil) {
+		if p.Required {
+			required = append(required, p.Name)
+		}
+	}
+	if want := []string{"id", "tags"}; !reflect.DeepEqual(required, want) {
+		t.Fatalf("required = %v, want %v", required, want)
+	}
+}
