@@ -461,3 +461,31 @@ def test_a_flag_can_repeat_its_value(tmp_path, body_endpoint):
     result = _run(tmp_path, _spec(body_endpoint, NULLABLE_BODY), "create-pet", *argv)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["body"] == {"age": 3, "toys": ["ball", "bone"]}
+
+
+@pytest.mark.parametrize("version,described", [("3.1.0", True), ("3.2.0", True), ("3.0.4", False)])
+def test_description_beside_a_reference(tmp_path, version, described):
+    # FastAPI writes a described field of an enum or model type like this.
+    spec = _spec("http://unused", {
+        "type": "object",
+        "properties": {
+            "status": {"$ref": "#/components/schemas/Status", "description": "State it starts in"},
+            "previous": {"$ref": "#/components/schemas/Status"},
+        },
+    })
+    spec["openapi"] = version
+    spec["components"] = {
+        "schemas": {"Status": {"type": "string", "enum": ["available", "sold"], "description": "Pet status"}},
+        "parameters": {"Limit": {"name": "limit", "in": "query", "description": "Page size", "schema": {"type": "integer"}}},
+    }
+    spec["paths"]["/pets"]["post"]["parameters"] = [
+        {"$ref": "#/components/parameters/Limit", "description": "Most pets to return"},
+    ]
+    params = _params(tmp_path, spec)
+    assert {name: p["description"] for name, p in params.items()} == {
+        "limit": "Most pets to return" if described else "Page size",
+        "status": "State it starts in" if described else "Pet status",
+        "previous": "Pet status",
+    }
+    assert params["limit"]["type"] == "int"
+    assert params["status"]["choices"] == ["available", "sold"]
