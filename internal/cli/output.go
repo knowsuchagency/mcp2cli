@@ -273,7 +273,7 @@ func (o options) help(t tool, params []parameter, body string) {
 		if p.Required {
 			label += " (required)"
 		}
-		fmt.Printf("  %-35s %s", termSafe(label), termSafe(p.Description))
+		fmt.Printf("  %-35s %s", termSafe(label), indentLines(termSafe(p.Description), 38))
 		choices := slices.DeleteFunc(slices.Clone(p.Choices), func(c any) bool { return c == nil })
 		if len(choices) > 0 {
 			fmt.Printf(" %s", termSafe(fmt.Sprint(choices)))
@@ -284,6 +284,20 @@ func (o options) help(t tool, params []parameter, body string) {
 		fmt.Println()
 	}
 }
+
+// indentLines puts every line of text after the first in the column of the first.
+func indentLines(text string, column int) string {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	for i, line := range lines[1:] {
+		line = strings.TrimRight(line, " \t")
+		if line != "" {
+			line = strings.Repeat(" ", column) + line
+		}
+		lines[i+1] = line
+	}
+	return strings.Join(lines, "\n")
+}
+
 func formatDescription(text string, verbose bool, width, indent, maximum int) string {
 	if !verbose {
 		// Docstring descriptions span lines; keep each command on one.

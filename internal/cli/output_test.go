@@ -56,6 +56,21 @@ func TestListAndHelpDropControlCharacters(t *testing.T) {
 	}
 }
 
+func TestHelpKeepsLongDescriptionsInTheirColumn(t *testing.T) {
+	out := captureStdout(t, func() {
+		options{}.help(tool{alias: "draw"}, []parameter{
+			{Name: "size", Type: "str", Description: "One of:\n- `s`\n  (small)\n\n- `l`\n", Choices: []any{"s", "l"}, Nullable: true},
+			{Name: "prompt", Type: "str"},
+		}, "")
+	})
+	_, out, _ = strings.Cut(out, "--size str")
+	pad := strings.Repeat(" ", 38)
+	want := strings.Repeat(" ", 26) + "One of:\n" + pad + "- `s`\n" + pad + "  (small)\n\n" + pad + "- `l` [s l] (or null)\n  --prompt str"
+	if !strings.HasPrefix(out, want) {
+		t.Fatalf("help = %q, want %q", out, want)
+	}
+}
+
 func TestPipedTextResultKeepsBytes(t *testing.T) {
 	out := captureStdout(t, func() {
 		if err := (options{}).writeResult(hostile); err != nil {
