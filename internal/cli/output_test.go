@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"encoding/json"
 	"io"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -79,6 +81,33 @@ func TestPipedTextResultKeepsBytes(t *testing.T) {
 	})
 	if out != hostile+"\n" {
 		t.Fatalf("piped result changed: %q", out)
+	}
+}
+
+func TestJSONEscapesControlCharactersForTerminal(t *testing.T) {
+	value := object{"a\u009b2K": []any{hostile, "é\u007f\u0080\u009f\u00a0日本😀"}}
+	for _, o := range []options{{}, {raw: true}, {pretty: true}, {json: true}} {
+		shown, err := o.encode(value, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.ContainsFunc(string(shown), func(r rune) bool { return r != '\n' && r < 0x20 || r >= 0x7f && r <= 0x9f }) {
+			t.Fatalf("control characters reached the terminal: %q", shown)
+		}
+		var got object
+		if err := json.Unmarshal(shown, &got); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, value) {
+			t.Fatalf("value changed: %q, want %q", got, value)
+		}
+		piped, err := o.encode(value, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(piped), "\u009b0m") {
+			t.Fatalf("piped JSON changed: %q", piped)
+		}
 	}
 }
 
