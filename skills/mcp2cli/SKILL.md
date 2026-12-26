@@ -351,6 +351,8 @@ mcp2cli bake create petstore --spec https://api.example.com/spec.json \
 mcp2cli bake create myfs --mcp-stdio "npx -y @modelcontextprotocol/server-filesystem /tmp" \
   --include "search-*,list-*" --exclude "list-allowed-*"
 
+mcp2cli bake create shop --graphql https://api.example.com/graphql --exclude "delete-*"
+
 # Use with @ prefix
 mcp2cli @petstore --list
 mcp2cli @petstore list-pets --limit 10

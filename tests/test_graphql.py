@@ -1,6 +1,7 @@
 """GraphQL command discovery, generated requests and response handling."""
 
 import json
+import os
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -55,7 +56,7 @@ def graphql_endpoint():
 
     schema = response = None
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        url = f"http://127.0.0.1:{server.server_port}/graphql"
+        url = run.url = f"http://127.0.0.1:{server.server_port}/graphql"
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         try:
@@ -629,3 +630,38 @@ def test_help_marks_nullable_arguments(graphql_endpoint):
     flags = {line.split()[0]: line for line in lines if line.startswith("  --")}
     assert "(or null)" not in flags["--id"]
     assert flags["--state"].endswith("[OPEN CLOSED] (or null)")
+
+
+def test_baked_endpoint(graphql_endpoint, tmp_path):
+    run, requests = graphql_endpoint
+    schema = {
+        "queryType": {"name": "Query"},
+        "mutationType": {"name": "Mutation"},
+        "types": [
+            {"name": "Query", "fields": [
+                _field("user", _STRING, _arg("id", _STRING)), _field("userSecret", _STRING),
+            ]},
+            {"name": "Mutation", "fields": [_field("deleteUser", _STRING)]},
+        ],
+    }
+    assert run(schema, "--list", reply={"data": {"user": "Ada"}}).returncode == 0
+    env = {**os.environ, "MCP2CLI_CONFIG_DIR": str(tmp_path / "config"), "MCP2CLI_CACHE_DIR": str(tmp_path / "cache")}
+
+    def baked(*args):
+        result = _run(list(args), env=env)
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    baked("bake", "create", "people", "--graphql", run.url, "--include", "user*,delete*", "--exclude", "*-secret")
+    assert json.loads(baked("bake", "show", "people"))["source"] == run.url
+    assert [row["name"] for row in json.loads(baked("@people", "--list", "--json"))] == ["user", "delete-user"]
+    assert baked("@people", "user", "--id", "7").strip() == "Ada"
+    assert requests[-1]["variables"] == {"id": "7"}
+    assert _run(["@people", "user-secret"], env=env).returncode != 0
+
+
+def test_a_baked_tool_has_one_source(tmp_path):
+    env = {**os.environ, "MCP2CLI_CONFIG_DIR": str(tmp_path)}
+    result = _run(["bake", "create", "both", "--graphql", "http://a.test", "--mcp", "http://b.test"], env=env)
+    assert result.returncode == 1
+    assert "--graphql are mutually exclusive" in result.stderr
