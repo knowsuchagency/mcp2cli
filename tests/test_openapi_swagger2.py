@@ -243,6 +243,14 @@ class TestSwagger2Requests:
         assert got["content_type"] == "application/json"
         assert json.loads(got["body"]) == {"name": "rex", "id": 3}
 
+    def test_body_of_an_operation_that_consumes_anything(self, tmp_path, echo):
+        # As in the Kubernetes API.
+        spec = _spec(echo.host)
+        spec["paths"]["/pet"]["post"]["consumes"] = ["*/*"]
+        got = _run(tmp_path, spec, "add-pet", "--name", "rex")
+        assert got["content_type"] == "application/json"
+        assert json.loads(got["body"]) == {"name": "rex"}
+
     def test_stdin_is_sent_as_the_whole_body(self, tmp_path, echo):
         got = _run(
             tmp_path, _spec(echo.host), "add-pet", "--stdin",

@@ -144,6 +144,77 @@ def test_query_array_wire_values(
     assert data["raw_query"] == raw_query
 
 
+def _all_of_spec(server_url):
+    """Parameters whose schemas are composed with allOf, as many generators write a $ref."""
+    schemas = {
+        "ids": {"allOf": [{"type": "array", "items": {"type": "integer"}}]},
+        "levels": {"type": "array", "items": {"allOf": [{"type": "integer"}]}},
+        "color": {"allOf": [{"$ref": "#/components/schemas/Color"}], "default": "red"},
+        "archived": {"allOf": [{"type": "boolean"}]},
+        "range": {"allOf": [{"type": "object"}, {"properties": {"min": {"type": "integer"}}}]},
+    }
+    return {
+        "openapi": "3.0.4",
+        "info": {"title": "Query", "version": "1"},
+        "servers": [{"url": server_url}],
+        "paths": {
+            "/items": {
+                "get": {
+                    "operationId": "listItems",
+                    "parameters": [
+                        {"name": name, "in": "query", "schema": schema}
+                        for name, schema in schemas.items()
+                    ],
+                    "responses": {"200": {"description": "Observed query parameters"}},
+                },
+            },
+        },
+        "components": {"schemas": {"Color": {"type": "string", "enum": ["red", "blue"]}}},
+    }
+
+
+@pytest.mark.parametrize(
+    "argv,raw_query",
+    [
+        (["--ids", "1,2"], "ids=1&ids=2"),
+        (["--levels", "[1,2]"], "levels=1&levels=2"),
+        (["--color", "blue"], "color=blue"),
+        (["--archived"], "archived=true"),
+        (["--no-archived"], "archived=false"),
+        (["--range", '{"min":1}'], "min=1"),
+    ],
+)
+def test_all_of_query_params(tmp_path, query_endpoint, argv, raw_query):
+    result = _run(tmp_path, _all_of_spec(query_endpoint), "list-items", *argv)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["raw_query"] == raw_query
+
+
+@pytest.mark.parametrize(
+    "argv,message",
+    [
+        (["--color", "green"], "argument --color: invalid choice: green"),
+        (["--levels", "low"], "argument --levels: expected integer"),
+    ],
+)
+def test_all_of_query_params_are_checked(tmp_path, argv, message):
+    result = _run(tmp_path, _all_of_spec("http://unused"), "list-items", *argv)
+    assert result.returncode != 0
+    assert message in result.stderr
+
+
+def _run(tmp_path, spec, *argv):
+    spec_path = tmp_path / "openapi.json"
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    return subprocess.run(
+        [*CLI, "--spec", str(spec_path), "--json", *argv],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+    )
+
+
 def test_query_params_extend_a_query_already_in_the_path(tmp_path, query_endpoint):
     spec = {
         "openapi": "3.0.4",
