@@ -321,6 +321,39 @@ def test_nullable_body_flags_are_checked(tmp_path, argv, message):
     assert message in result.stderr
 
 
+MIXED_CHOICES = {
+    "type": "object",
+    "properties": {
+        "level": {"enum": ["auto", 1, 2.5]},
+        "strict": {"enum": [True, False, "warn"]},
+        # YAML reads an unquoted 1.0 as a number.
+        "version": {"type": "string", "enum": [1, 2]},
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "argv,body",
+    [
+        (["--level", "1", "--strict", "true"], {"level": 1, "strict": True}),
+        (["--level", "2.5", "--strict", "false"], {"level": 2.5, "strict": False}),
+        (["--level", "auto", "--strict", "warn"], {"level": "auto", "strict": "warn"}),
+        (["--version", "1.0"], {"version": "1.0"}),
+    ],
+)
+def test_number_and_boolean_choices_of_text_flags(tmp_path, body_endpoint, argv, body):
+    result = _run(tmp_path, _spec(body_endpoint, MIXED_CHOICES), "create-pet", *argv)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["body"] == body
+
+
+@pytest.mark.parametrize("argv", [["--level", "2"], ["--strict", "yes"], ["--version", "3"]])
+def test_other_values_are_no_choice(tmp_path, argv):
+    result = _run(tmp_path, _spec("http://unused", MIXED_CHOICES), "create-pet", *argv)
+    assert result.returncode != 0
+    assert f"argument {argv[0]}: invalid choice: {argv[1]}" in result.stderr
+
+
 def test_nullable_body_flags_are_marked(tmp_path):
     spec = _spec("http://unused", NULLABLE_BODY)
     params = _params(tmp_path, spec)
