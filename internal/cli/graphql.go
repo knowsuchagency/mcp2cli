@@ -409,7 +409,7 @@ func runGraphQL(o options, args []string) error {
 		params := c.parameters(types)
 		flags := args[1:]
 		if slices.Contains(flags, "--help") || slices.Contains(flags, "-h") {
-			o.help(tool{Name: c.field.Name, alias: c.name, Description: c.description()}, params, len(params) > 0)
+			o.help(tool{Name: c.field.Name, alias: c.name, Description: c.description()}, params, jsonBodyHelp(len(params) > 0))
 			return nil
 		}
 		if len(params) == 0 && len(flags) > 0 {

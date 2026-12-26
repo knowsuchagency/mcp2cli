@@ -387,7 +387,7 @@ func runMCP(o options, args []string) error {
 		return o.emit(t.raw)
 	}
 	if slices.Contains(flags, "--help") || slices.Contains(flags, "-h") {
-		o.help(t, params, len(params) > 0)
+		o.help(t, params, jsonBodyHelp(len(params) > 0))
 		return nil
 	}
 	values, err := arguments(params, flags)
