@@ -489,3 +489,29 @@ def test_description_beside_a_reference(tmp_path, version, described):
     }
     assert params["limit"]["type"] == "int"
     assert params["status"]["choices"] == ["available", "sold"]
+
+
+@pytest.mark.parametrize("version,applied", [("3.1.0", True), ("3.0.4", False)])
+def test_keywords_beside_a_reference(tmp_path, version, applied):
+    spec = _spec("http://unused", {
+        "$ref": "#/components/schemas/Base",
+        "required": ["name"],
+        "properties": {
+            "name": {"type": "string"},
+            "status": {"$ref": "#/components/schemas/Status", "enum": ["available", "sold"]},
+            "previous": {"$ref": "#/components/schemas/Status"},
+            "owner": {"$ref": "#/components/schemas/Base", "readOnly": True},
+        },
+    })
+    spec["openapi"] = version
+    spec["components"]["schemas"]["Status"] = {"type": "string", "enum": ["available", "sold", "lost"]}
+    spec["components"]["parameters"] = {"Limit": {"name": "limit", "in": "query", "schema": {"type": "integer"}}}
+    # Only a schema can have more than a description beside its reference.
+    spec["paths"]["/pets"]["post"]["parameters"] = [{"$ref": "#/components/parameters/Limit", "required": True}]
+    params = _params(tmp_path, spec)
+    assert {name: p["required"] for name, p in params.items()} == {
+        "limit": False, "tag": True, **({"name": True, "status": False, "previous": False} if applied else {}),
+    }
+    if applied:
+        assert params["status"]["choices"] == ["available", "sold"]
+        assert params["previous"]["choices"] == ["available", "sold", "lost"]

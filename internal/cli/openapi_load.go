@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -297,9 +298,10 @@ func apiPointer(root any, fragment string) (any, bool) {
 	return v, true
 }
 
-// apiDescribed returns v with its own description. The target of a reference is
-// shared, so it stays as it is.
-func apiDescribed(v any, desc string) any {
+// apiBeside returns v, the target of ref, with what stands beside the $ref. A
+// schema has to match both, so it keeps the fields of both. Any other reference
+// can only have a description. The target is shared, so it stays as it is.
+func apiBeside(v any, ref *apiObject, schema bool) any {
 	target, ok := v.(*apiObject)
 	if !ok {
 		return v
@@ -308,7 +310,27 @@ func apiDescribed(v any, desc string) any {
 	for _, k := range target.keys {
 		out.set(k, target.data[k])
 	}
-	out.set("description", desc)
+	for _, k := range ref.keys {
+		switch {
+		case k == "description":
+			if desc := ref.text(k); desc != "" {
+				out.set(k, desc)
+			}
+		case k == "$ref" || !schema:
+		case k == "properties":
+			props := &apiObject{}
+			for _, from := range []*apiObject{target.child(k), ref.child(k)} {
+				for _, name := range from.keys {
+					props.set(name, from.data[name])
+				}
+			}
+			out.set(k, props)
+		case k == "required" || k == "allOf":
+			out.set(k, slices.Concat(target.array(k), ref.array(k)))
+		default:
+			out.set(k, ref.data[k])
+		}
+	}
 	return out
 }
 
@@ -322,8 +344,8 @@ func resolveAPIRefs(root *apiObject) {
 	active := map[*apiObject]bool{}
 	activeArrays := map[*any]bool{}
 	done := map[*apiObject]any{}
-	var walk func(any, bool) any
-	walk = func(v any, operation bool) any {
+	var walk func(v any, operation, schema bool) any
+	walk = func(v any, operation, schema bool) any {
 		switch n := v.(type) {
 		case *apiObject:
 			if result, ok := done[n]; ok {
@@ -352,16 +374,19 @@ func resolveAPIRefs(root *apiObject) {
 				if a, ok := target.([]any); ok && len(a) > 0 && activeArrays[&a[0]] {
 					return n
 				}
-				v = walk(target, operation)
-				if desc := n.text("description"); siblings && desc != "" {
-					v = apiDescribed(v, desc)
+				v = walk(target, operation, schema)
+				if siblings && len(n.keys) > 1 {
+					for _, key := range n.keys {
+						n.data[key] = walk(n.data[key], false, schema)
+					}
+					v = apiBeside(v, n, schema)
 				}
 			} else {
 				for _, key := range n.keys {
 					if operation && (key == "responses" || key == "callbacks") {
 						continue
 					}
-					n.data[key] = walk(n.data[key], false)
+					n.data[key] = walk(n.data[key], false, schema || key == "schema")
 				}
 			}
 			done[n] = v
@@ -369,7 +394,7 @@ func resolveAPIRefs(root *apiObject) {
 			if len(n) > 0 {
 				activeArrays[&n[0]] = true
 				for i, item := range n {
-					n[i] = walk(item, false)
+					n[i] = walk(item, false, schema)
 				}
 				delete(activeArrays, &n[0])
 			}
@@ -380,15 +405,15 @@ func resolveAPIRefs(root *apiObject) {
 	for _, path := range paths.keys {
 		item := paths.child(path)
 		if item.text("$ref") != "" {
-			paths.data[path] = walk(item, false)
+			paths.data[path] = walk(item, false, false)
 			continue
 		}
 		for _, k := range item.keys {
 			switch k {
 			case "get", "post", "put", "delete", "patch", "head", "options", "trace":
-				item.data[k] = walk(item.data[k], true)
+				item.data[k] = walk(item.data[k], true, false)
 			default:
-				item.data[k] = walk(item.data[k], false)
+				item.data[k] = walk(item.data[k], false, false)
 			}
 		}
 	}
