@@ -224,6 +224,16 @@ func (c apiCommand) parse(args []string) (apiInput, error) {
 		if !strings.HasPrefix(option, "--") || !known && !whole {
 			return in, usageError("unrecognized arguments: %s", option)
 		}
+		// Null is also the one value that a boolean flag takes.
+		if p.Nullable && !negative {
+			if !has && len(args) > 0 && args[0] == "null" {
+				raw, has, args = args[0], true, args[1:]
+			}
+			if has && raw == "null" {
+				in.flags[p.Name] = nil
+				continue
+			}
+		}
 		if whole && option == "--stdin" || p.kind == "boolean" {
 			if has {
 				return in, usageError("%s does not accept a value", option)
