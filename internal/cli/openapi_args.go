@@ -194,6 +194,7 @@ type apiInput struct {
 	flags object
 	body  any
 	files *apiObject
+	raw   bool // Send stdin as the body.
 }
 
 func apiReadBody(source, raw string) (any, error) {
@@ -244,7 +245,7 @@ func (c apiCommand) parse(args []string) (apiInput, error) {
 			known = known && p.kind == "boolean"
 			negative = known
 		}
-		whole := c.hasBody && (option == "--stdin" || option == "--req-json")
+		whole := c.hasBody && (option == "--stdin" || option == "--req-json" && !c.rawBody)
 		if !strings.HasPrefix(option, "--") || !known && !whole {
 			return in, usageError("unrecognized arguments: %s", option)
 		}
@@ -308,7 +309,9 @@ func (c apiCommand) parse(args []string) (apiInput, error) {
 	if c.method == "GET" {
 		return in, nil
 	}
-	if source != "" {
+	if c.rawBody {
+		in.raw = source != ""
+	} else if source != "" {
 		v, err := apiReadBody(source, bodyArg)
 		if err != nil {
 			return in, err

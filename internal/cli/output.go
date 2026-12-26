@@ -244,13 +244,23 @@ func (o options) output(result object) error {
 func hasParam(params []parameter, name string) bool {
 	return slices.ContainsFunc(params, func(p parameter) bool { return p.Name == name })
 }
-func (o options) help(t tool, params []parameter, body bool) {
+
+func jsonBodyHelp(body bool) string {
+	if body {
+		return "--req-json JSON | --stdin"
+	}
+	return ""
+}
+
+// help prints the usage of a command. body is the line for the flags that take
+// its whole input, if it has any.
+func (o options) help(t tool, params []parameter, body string) {
 	fmt.Printf("usage: %s %s [options]\n%s\n\n", o.program(), termSafe(t.alias), termSafe(t.Description))
 	if o.spec == "" && o.graphql == "" && !hasParam(params, "schema") {
 		fmt.Println("  --schema  Print the raw tool definition")
 	}
-	if body {
-		fmt.Println("  --req-json JSON | --stdin")
+	if body != "" {
+		fmt.Println("  " + termSafe(body))
 	}
 	for _, p := range params {
 		label := "--" + p.Name + " " + p.Type
