@@ -341,7 +341,7 @@ func resolveAPIRefs(root *apiObject) {
 				target, ok := apiPointer(root, ref[2:])
 				if !ok {
 					if !warned[ref] {
-						fmt.Fprintf(os.Stderr, "Warning: unresolvable $ref '%s' in spec; leaving it unresolved.\n", ref)
+						fmt.Fprintf(os.Stderr, "Warning: unresolvable $ref '%s' in spec; leaving it unresolved.\n", termSafe(ref))
 						warned[ref] = true
 					}
 					return n

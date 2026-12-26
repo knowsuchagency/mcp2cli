@@ -392,7 +392,7 @@ func (o options) listRows(rows []object) error {
 		if o.json {
 			return o.emit(names)
 		}
-		fmt.Println(strings.Join(names, " "))
+		fmt.Println(termSafe(strings.Join(names, " ")))
 		return nil
 	}
 	if o.json {
