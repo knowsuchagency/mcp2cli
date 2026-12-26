@@ -27,6 +27,7 @@ const graphqlIntrospection = `query IntrospectionQuery {
         type { ...TypeRef }
       }
       enumValues(includeDeprecated: false) { name }
+      possibleTypes { name }
     }
   }
 }
@@ -64,6 +65,7 @@ type graphqlType struct {
 	Name       string         `json:"name"`
 	Fields     []graphqlField `json:"fields,omitempty"`
 	EnumValues []graphqlName  `json:"enumValues,omitempty"`
+	Possible   []graphqlName  `json:"possibleTypes,omitempty"`
 }
 
 type graphqlField struct {
@@ -246,13 +248,14 @@ func (types graphqlTypes) selection(t *graphqlRef, parents ...string) string {
 	if def == nil || slices.Contains(parents, t.Name) {
 		return ""
 	}
+	if t.Kind == "UNION" {
+		return types.unionSelection(def)
+	}
 	edge := len(parents) == 1 && types.onlyEdges(parents[0])
 	var fields []string
 	for i := range def.Fields {
 		f := &def.Fields[i]
-		if slices.ContainsFunc(f.Args, func(a graphqlArg) bool {
-			return a.Type.Kind == "NON_NULL" && a.Default == nil
-		}) {
+		if f.needsArgs() {
 			continue
 		}
 		child := f.Type.named()
@@ -260,7 +263,7 @@ func (types graphqlTypes) selection(t *graphqlRef, parents ...string) string {
 		switch {
 		case child.Kind == "SCALAR" || child.Kind == "ENUM":
 			fields = append(fields, f.Name)
-		case node || (child.Kind == "OBJECT" || child.Kind == "INTERFACE") && len(parents) == 0:
+		case node || (child.Kind == "OBJECT" || child.Kind == "INTERFACE" || child.Kind == "UNION") && len(parents) == 0:
 			nested := types.selection(child, append(parents, t.Name)...)
 			if nested == "" && node {
 				nested = "{ __typename }"
@@ -274,6 +277,44 @@ func (types graphqlTypes) selection(t *graphqlRef, parents ...string) string {
 		return ""
 	}
 	return "{ " + strings.Join(fields, " ") + " }"
+}
+
+func (f *graphqlField) needsArgs() bool {
+	return slices.ContainsFunc(f.Args, func(a graphqlArg) bool {
+		return a.Type.Kind == "NON_NULL" && a.Default == nil
+	})
+}
+
+// A union has no fields of its own. Like those of an interface, the scalars that
+// all its members have can be selected, if they have the same type in each.
+func (types graphqlTypes) unionSelection(def *graphqlType) string {
+	count := map[string]int{}
+	var fields []string
+	for _, member := range def.Possible {
+		t := types[member.Name]
+		if t == nil {
+			return ""
+		}
+		for i := range t.Fields {
+			f := &t.Fields[i]
+			if kind := f.Type.named().Kind; kind != "SCALAR" && kind != "ENUM" || f.needsArgs() {
+				continue
+			}
+			key := f.Name + ": " + f.Type.notation()
+			count[key]++
+			if count[key] == len(def.Possible) {
+				fields = append(fields, f.Name)
+			}
+		}
+	}
+	if len(fields) == 0 {
+		return ""
+	}
+	selection := "{ __typename"
+	for _, member := range def.Possible {
+		selection += " ... on " + member.Name + " { " + strings.Join(fields, " ") + " }"
+	}
+	return selection + " }"
 }
 
 func (c graphqlCommand) document(types graphqlTypes, variables object, fields string) string {
