@@ -208,6 +208,13 @@ func (c apiCommand) parse(args []string) (apiInput, error) {
 	for _, p := range c.params {
 		flags[p.Name] = p
 	}
+	set := func(p parameter, v any) error {
+		if prev, ok := in.flags[p.Name]; ok && !apiEqual(prev, v) {
+			return usageError("conflicting values for --%s", p.Name)
+		}
+		in.flags[p.Name] = v
+		return nil
+	}
 	var source, bodyArg string
 	for len(args) > 0 {
 		option, raw, has := strings.Cut(args[0], "=")
@@ -230,7 +237,9 @@ func (c apiCommand) parse(args []string) (apiInput, error) {
 				raw, has, args = args[0], true, args[1:]
 			}
 			if has && raw == "null" {
-				in.flags[p.Name] = nil
+				if err := set(p, nil); err != nil {
+					return in, err
+				}
 				continue
 			}
 		}
@@ -250,6 +259,9 @@ func (c apiCommand) parse(args []string) (apiInput, error) {
 			if source != "" && source != option {
 				return in, usageError("argument %s: not allowed with argument %s", option, source)
 			}
+			if source == option && bodyArg != raw {
+				return in, usageError("conflicting values for %s", option)
+			}
 			source, bodyArg = option, raw
 			continue
 		}
@@ -260,7 +272,9 @@ func (c apiCommand) parse(args []string) (apiInput, error) {
 		if len(p.Choices) > 0 && !slices.ContainsFunc(p.Choices, func(choice any) bool { return apiEqual(choice, v) }) {
 			return in, usageError("argument %s: invalid choice: %s", option, raw)
 		}
-		in.flags[p.Name] = v
+		if err := set(p, v); err != nil {
+			return in, err
+		}
 	}
 	for _, p := range c.params {
 		if _, given := in.flags[p.Name]; !given && p.Required && p.Location != "body" && p.kind != "boolean" {
