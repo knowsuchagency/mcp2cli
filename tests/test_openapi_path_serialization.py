@@ -51,6 +51,37 @@ def request_path(tmp_path, path_endpoint):
     return run
 
 
+@pytest.mark.parametrize("version", [{"openapi": "3.0.4"}, {"swagger": "2.0"}])
+@pytest.mark.parametrize("parameters", [
+    [{"name": "itemId", "in": "path", "schema": {"type": "string"}, "type": "string"}],
+    [],
+    # A parameter of another kind can have the same name.
+    [{"name": "itemId", "in": "query", "schema": {"type": "string"}, "type": "string"}],
+], ids=["not marked as required", "not declared", "declared in the query"])
+def test_path_parameters_are_required(tmp_path, path_endpoint, version, parameters):
+    spec = {
+        **version,
+        "paths": {"/items/{itemId}": {"get": {"operationId": "getItem", "parameters": parameters}}},
+    }
+    source = tmp_path / "spec.json"
+    source.write_text(json.dumps(spec))
+    flag = "--arg-item-id" if parameters and parameters[0]["in"] == "query" else "--item-id"
+
+    def run(*args):
+        return subprocess.run(
+            [*CLI, "--spec", str(source), "--base-url", path_endpoint, "get-item", *args],
+            capture_output=True, text=True, timeout=15,
+        )
+
+    result = run(flag, "a/b")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["path"] == "/api/items/a%2Fb"
+    missing = run()
+    assert missing.returncode != 0
+    assert f"required: {flag}" in missing.stderr
+    assert f"{flag} str (required)" in run("--help").stdout
+
+
 @pytest.fixture
 def collect(request_path):
     def run(value, schema, **serialization):
