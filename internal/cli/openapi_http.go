@@ -117,6 +117,40 @@ func apiMultipartRequest(req *http.Request, in apiInput, partMedia map[string]st
 	return writer.FormDataContentType(), nil
 }
 
+// apiRawBody makes stdin the body of req. A file is streamed, whatever its size.
+// Anything else, such as a pipe, is read first, because many servers want the
+// length up front.
+func apiRawBody(req *http.Request) error {
+	info, err := os.Stdin.Stat()
+	if err != nil {
+		return err
+	}
+	var source io.ReaderAt = os.Stdin
+	var start, size int64
+	if info.Mode().IsRegular() {
+		if start, err = os.Stdin.Seek(0, io.SeekCurrent); err != nil {
+			return err
+		}
+		size = info.Size() - start
+	} else {
+		data, err := readBounded(os.Stdin)
+		if err != nil {
+			return err
+		}
+		source, size = bytes.NewReader(data), int64(len(data))
+	}
+	if size <= 0 {
+		req.Body = http.NoBody
+		return nil
+	}
+	req.ContentLength = size
+	req.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(io.NewSectionReader(source, start, size)), nil
+	}
+	req.Body, err = req.GetBody()
+	return err
+}
+
 func (c apiCommand) execute(o options, base string, args []string) error {
 	in, err := c.parse(args)
 	if err != nil {
@@ -211,6 +245,11 @@ func (c apiCommand) execute(o options, base string, args []string) error {
 		}()
 		media, err = apiMultipartRequest(req, in, c.partMedia, &files)
 		if err != nil {
+			return err
+		}
+	}
+	if in.raw {
+		if err = apiRawBody(req); err != nil {
 			return err
 		}
 	}

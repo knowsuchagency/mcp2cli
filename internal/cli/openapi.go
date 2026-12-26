@@ -26,6 +26,7 @@ type apiStyle struct {
 type apiCommand struct {
 	name, desc, method, path, media string
 	hasBody                         bool
+	rawBody                         bool // The body is not JSON or a form: --stdin is sent as it is.
 	params                          []parameter
 	styles                          []apiStyle
 	partMedia                       map[string]string // Content-Type an encoding gives a multipart field.
@@ -387,6 +388,22 @@ func apiJSONBody(content *apiObject) (string, *apiObject) {
 	return media, schema
 }
 
+// apiRawMedia returns the media type for a body that is neither JSON nor a form,
+// or "" if content has none. A range does not name one.
+func apiRawMedia(content *apiObject) string {
+	raw := ""
+	for _, name := range content.keys {
+		if name == apiForm || name == apiMultipart {
+			continue
+		}
+		if !strings.Contains(name, "*") {
+			return name
+		}
+		raw = "application/octet-stream"
+	}
+	return raw
+}
+
 func (c *apiCommand) addBody(content *apiObject) {
 	mp := apiFlatten(content.child(apiMultipart).child("schema"))
 	props := mp.child("properties")
@@ -404,6 +421,10 @@ func (c *apiCommand) addBody(content *apiObject) {
 		}
 	}
 	if media == "" {
+		media = apiRawMedia(content)
+		if media != "" && c.method != "GET" {
+			c.media, c.hasBody, c.rawBody = media, true, true
+		}
 		return
 	}
 	c.media = media
@@ -539,7 +560,11 @@ func runOpenAPI(o options, args []string) error {
 			continue
 		}
 		if slices.Contains(args[1:], "--help") || slices.Contains(args[1:], "-h") {
-			o.help(tool{alias: cmd.name, Description: cmd.desc}, cmd.params, cmd.hasBody)
+			body := jsonBodyHelp(cmd.hasBody)
+			if cmd.rawBody {
+				body = fmt.Sprintf("%-35s Request body, sent as it is (%s)", "--stdin", cmd.media)
+			}
+			o.help(tool{alias: cmd.name, Description: cmd.desc}, cmd.params, body)
 			return nil
 		}
 		base, err := apiBaseURL(o, root, op.servers)

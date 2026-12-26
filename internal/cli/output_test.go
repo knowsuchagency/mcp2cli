@@ -46,7 +46,7 @@ func TestListAndHelpDropControlCharacters(t *testing.T) {
 		if err := o.listRows([]object{{"name": "lookup", "description": hostile}}); err != nil {
 			t.Fatal(err)
 		}
-		o.help(tool{alias: "lookup\x1b[1A", Description: hostile}, params, false)
+		o.help(tool{alias: "lookup\x1b[1A", Description: hostile}, params, "")
 	})
 	if strings.ContainsFunc(out, func(r rune) bool { return r != '\n' && r < 0x20 || r >= 0x7f && r <= 0x9f }) {
 		t.Fatalf("control characters reached the output: %q", out)

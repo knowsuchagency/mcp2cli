@@ -328,6 +328,9 @@ echo '{"name": "Fido", "tag": "dog"}' | mcp2cli --spec ./spec.json create-pet --
 # Flags given with --req-json/--stdin are merged into the JSON (a conflicting value is an error)
 echo '{"name": "Fido"}' | mcp2cli --spec ./spec.json create-pet --tag dog --stdin
 
+# A body that is not JSON or a form, such as a file, is sent from stdin as it is
+mcp2cli --spec ./spec.json upload-image --pet-id 1 --stdin < fido.png
+
 # Local YAML spec
 mcp2cli --spec ./api.yaml --base-url http://localhost:8000 --list
 
