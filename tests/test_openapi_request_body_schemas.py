@@ -269,3 +269,65 @@ def test_get_body_gets_no_whole_body_input(tmp_path):
     assert "create-pet" in result.stdout
     assert "--req-json" not in result.stdout
     assert "--stdin" not in result.stdout
+
+
+NULLABLE_BODY = {
+    "type": "object",
+    "properties": {
+        "name": {"type": "string", "nullable": True},
+        "age": {"type": ["integer", "null"]},
+        "vaccinated": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
+        "size": {"enum": ["S", "L", None]},
+        "owner": {"nullable": True, "allOf": [{"$ref": "#/components/schemas/Base"}]},
+        "toys": {"allOf": [{"type": "array", "items": {"type": "string"}, "nullable": True}]},
+        "note": {"type": "string"},
+        "spelling": {"type": "string", "enum": ["null", "nil"], "nullable": True},
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "argv,body",
+    [
+        (["--name", "null", "--age", "null"], {"name": None, "age": None}),
+        (["--vaccinated", "null", "--size=null"], {"vaccinated": None, "size": None}),
+        (["--vaccinated=null", "--owner", "null", "--toys", "null"],
+         {"vaccinated": None, "owner": None, "toys": None}),
+        (["--name", "rex", "--age", "3", "--vaccinated", "--size", "L"],
+         {"name": "rex", "age": 3, "vaccinated": True, "size": "L"}),
+        (["--no-vaccinated", "--note", "null", "--spelling", "null"],
+         {"vaccinated": False, "note": "null", "spelling": "null"}),
+        (["--req-json", '{"name":"null"}', "--age", "null"], {"name": "null", "age": None}),
+    ],
+)
+def test_nullable_body_flags_send_null(tmp_path, body_endpoint, argv, body):
+    result = _run(tmp_path, _spec(body_endpoint, NULLABLE_BODY), "create-pet", *argv)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["body"] == body
+
+
+@pytest.mark.parametrize(
+    "argv,message",
+    [
+        (["--size", "M"], "invalid choice: M"),
+        (["--vaccinated=no"], "--vaccinated does not accept a value"),
+        (["--no-vaccinated", "null"], "unrecognized arguments: null"),
+        (["--req-json", '{"name":"rex"}', "--name", "null"], "flags conflict"),
+    ],
+)
+def test_nullable_body_flags_are_checked(tmp_path, argv, message):
+    result = _run(tmp_path, _spec("http://unused", NULLABLE_BODY), "create-pet", *argv)
+    assert result.returncode != 0
+    assert message in result.stderr
+
+
+def test_nullable_body_flags_are_marked(tmp_path):
+    spec = _spec("http://unused", NULLABLE_BODY)
+    params = _params(tmp_path, spec)
+    assert {name for name, p in params.items() if not p.get("nullable")} == {"note", "spelling"}
+    help_text = _run(tmp_path, spec, "create-pet", "--help").stdout
+    assert help_text.count("(or null)") == 6
+    # A form has no null to send.
+    content = spec["paths"]["/pets"]["post"]["requestBody"]["content"]
+    content["application/x-www-form-urlencoded"] = content.pop("application/json")
+    assert not any(p.get("nullable") for p in _params(tmp_path, spec).values())

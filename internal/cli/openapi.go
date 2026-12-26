@@ -193,6 +193,29 @@ func apiNullable(s *apiObject) *apiObject {
 	return s
 }
 
+// apiAllowsNull is isNullable for a schema whose references are resolved.
+func apiAllowsNull(s *apiObject, seen map[*apiObject]bool) bool {
+	if seen[s] {
+		return false
+	}
+	seen[s] = true
+	if s.data["nullable"] == true || s.text("type") == "null" {
+		return true
+	}
+	if c, ok := s.data["const"]; ok && c == nil {
+		return true
+	}
+	if slices.Contains(s.array("type"), any("null")) || slices.Contains(s.array("enum"), nil) {
+		return true
+	}
+	branches := slices.Concat(s.array("anyOf"), s.array("oneOf"))
+	// A lone allOf member is a wrapper; several would all have to admit null.
+	if all := s.array("allOf"); len(all) == 1 {
+		branches = append(branches, all[0])
+	}
+	return slices.ContainsFunc(branches, func(b any) bool { return apiAllowsNull(asAPI(b), seen) })
+}
+
 func apiKind(s *apiObject) string {
 	if types := s.array("type"); types != nil {
 		var concrete string
@@ -386,6 +409,11 @@ func (c *apiCommand) addBody(content *apiObject) {
 			c.partMedia[name] = t
 		}
 		c.addParam(name, loc, prop.text("description"), slices.Contains(schema.array("required"), any(name)), prop, style)
+		// Forms have no null.
+		if isAPIJSON(media) {
+			p := &c.params[len(c.params)-1]
+			p.Nullable = apiAllowsNull(props.child(name), map[*apiObject]bool{}) && !slices.Contains(p.Choices, any("null"))
+		}
 	}
 }
 

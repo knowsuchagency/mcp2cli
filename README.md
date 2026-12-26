@@ -335,6 +335,8 @@ mcp2cli --spec ./api.yaml --base-url http://localhost:8000 --list
 mcp2cli --spec https://petstore.swagger.io/v2/swagger.json get-pet-by-id --pet-id 1
 ```
 
+When the schema of a JSON body field allows `null`, `--help` marks its flag `(or null)` and `--name null` sends JSON `null`, for example to clear the field with a PATCH. To send the text `"null"` instead, use `--req-json '{"name": "null"}'`.
+
 A parameter that the spec declares with JSON `content` in place of a `schema` is sent as one JSON document, so `--filter '{"age":3}'` arrives as `filter={"age":3}`.
 
 A request goes to the first of the `servers` of its operation, then of its path, then of the document, and `--base-url` replaces all of them. `--auth-header` values are sent with the request even when that server is on another host. OAuth tokens are only sent to the host of a remote spec or of `--base-url`.
