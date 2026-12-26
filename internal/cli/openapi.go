@@ -260,7 +260,7 @@ func apiKind(s *apiObject) string {
 }
 
 func (c *apiCommand) addParam(name, loc, desc string, required bool, s *apiObject, style apiStyle) {
-	s = apiNullable(s)
+	s = apiNullable(apiFlatten(s))
 	if desc == "" {
 		desc = name
 	}
@@ -276,7 +276,7 @@ func (c *apiCommand) addParam(name, loc, desc string, required bool, s *apiObjec
 		p.Type = "boolean"
 	case p.kind == "object" || p.kind == "array":
 		p.Description += " (JSON " + p.kind + ")"
-		p.item = apiKind(s.child("items"))
+		p.item = apiKind(apiNullable(apiFlatten(s.child("items"))))
 	case strings.HasPrefix(p.kind, "integer") || strings.HasPrefix(p.kind, "number"):
 		p.Type = strings.ReplaceAll(strings.ReplaceAll(p.kind, "integer", "int"), "number", "float")
 	}
