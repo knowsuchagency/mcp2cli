@@ -38,7 +38,7 @@ func TestTermSafe(t *testing.T) {
 }
 
 func TestListAndHelpDropControlCharacters(t *testing.T) {
-	var o options
+	o := options{top: 2}
 	params := []parameter{{Name: "mode", Type: "TEXT", Description: hostile, Choices: []any{"a\x1b[2Kb"}}}
 	out := captureStdout(t, func() {
 		if err := o.listRows([]object{{"name": "lookup\x1b[1A", "description": hostile}}); err != nil {
@@ -48,13 +48,35 @@ func TestListAndHelpDropControlCharacters(t *testing.T) {
 		if err := o.listRows([]object{{"name": "lookup", "description": hostile}}); err != nil {
 			t.Fatal(err)
 		}
+		o.compact = true
+		if err := o.listRows([]object{{"name": "lookup\x1b[1A"}, {"name": "second"}}); err != nil {
+			t.Fatal(err)
+		}
 		o.help(tool{alias: "lookup\x1b[1A", Description: hostile}, params, "")
 	})
 	if strings.ContainsFunc(out, func(r rune) bool { return r != '\n' && r < 0x20 || r >= 0x7f && r <= 0x9f }) {
 		t.Fatalf("control characters reached the output: %q", out)
 	}
-	if !strings.Contains(out, "view docs") {
+	if !strings.Contains(out, "view docs") || !strings.Contains(out, "lookup[1A second\n") {
 		t.Fatalf("visible text was lost: %q", out)
+	}
+}
+
+func TestReferenceWarningIsPlainText(t *testing.T) {
+	spec := t.TempDir() + "/spec.json"
+	if err := os.WriteFile(spec, []byte(`{"openapi": "3.0.0", "paths": {"/a": {"get": {"parameters": [{"$ref": "#/missing\u001b[2K\u009b0m"}]}}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stderr := os.Stderr
+	defer func() { os.Stderr = stderr }()
+	out := captureStdout(t, func() {
+		os.Stderr = os.Stdout
+		if err := run([]string{"--spec", spec, "--list"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "unresolvable $ref '#/missing[2K0m' in spec") {
+		t.Fatalf("wrong warning: %q", out)
 	}
 }
 
