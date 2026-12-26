@@ -181,9 +181,10 @@ func (c graphqlCommand) parameters(types graphqlTypes) []parameter {
 			p.Description = arg.Name
 		}
 		t := &arg.Type
+		// The items of a list can be non-null while the list itself is optional.
+		p.Required = t.Kind == "NON_NULL" && arg.Default == nil
 		list := false
 		for t.OfType != nil {
-			p.Required = p.Required || t.Kind == "NON_NULL"
 			list = list || t.Kind == "LIST"
 			t = t.OfType
 		}
