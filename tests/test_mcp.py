@@ -412,6 +412,12 @@ class TestMCPStdio:
         assert "messages" in data
         assert "Alice" in data["messages"][0]["content"]
 
+    def test_get_prompt_rejects_an_argument_without_a_value(self):
+        r = self._run("--get-prompt", "greeting", "--prompt-arg", "name:Alice")
+        assert r.returncode != 0
+        assert "expected KEY=VALUE, got \"name:Alice\"" in r.stderr
+        assert r.stdout == ""
+
     def test_get_prompt_no_args(self):
         r = self._run("--get-prompt", "greeting")
         assert r.returncode == 0

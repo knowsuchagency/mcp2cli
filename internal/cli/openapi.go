@@ -104,8 +104,26 @@ func (op apiOperation) mergedParams() []*apiObject {
 			}
 		}
 	}
+	// A request can't leave out part of its path, so every name there is a
+	// required parameter, even if the spec doesn't say so or doesn't declare it.
+	for _, match := range apiPathVariable.FindAllStringSubmatch(op.path, -1) {
+		key := [2]string{match[1], "path"}
+		if _, ok := index[key]; ok {
+			continue
+		}
+		p, schema := &apiObject{}, &apiObject{}
+		p.set("name", match[1])
+		p.set("in", "path")
+		p.set("type", "string") // Swagger 2 has the type here, OpenAPI 3 in the schema.
+		schema.set("type", "string")
+		p.set("schema", schema)
+		index[key] = len(params)
+		params = append(params, p)
+	}
 	return params
 }
+
+var apiPathVariable = regexp.MustCompile(`\{([\w.-]+)\}`)
 
 func apiLocation(p *apiObject) string {
 	if loc := p.text("in"); loc != "" {
@@ -287,7 +305,7 @@ func (c *apiCommand) addParam(name, loc, desc string, required bool, s *apiObjec
 	if desc == "" {
 		desc = name
 	}
-	p := parameter{Name: kebab(name), key: name, Location: loc, Description: desc, Required: required, Type: "str", Choices: s.array("enum"), kind: apiKind(s)}
+	p := parameter{Name: kebab(name), key: name, Location: loc, Description: desc, Required: required || loc == "path", Type: "str", Choices: s.array("enum"), kind: apiKind(s)}
 	switch {
 	case loc == "file" && p.kind == "array":
 		p.item = "string"

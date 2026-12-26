@@ -226,13 +226,24 @@ func (c graphqlCommand) parameters(types graphqlTypes) []parameter {
 	return params
 }
 
+// onlyEdges reports whether a type is a connection that lists its items in edges,
+// and not in the nodes shortcut that many servers have as well.
+func (types graphqlTypes) onlyEdges(name string) bool {
+	has := func(field string) bool {
+		return slices.ContainsFunc(types[name].Fields, func(f graphqlField) bool { return f.Name == field })
+	}
+	return has("edges") && !has("nodes")
+}
+
 // Only select fields that can be resolved without supplying further arguments.
 // The default depth is two: root scalars plus scalars of non-recursive children.
-func (types graphqlTypes) selection(t *graphqlRef, parent string) string {
+// A Relay connection has its items a level deeper, in edges { node }.
+func (types graphqlTypes) selection(t *graphqlRef, parents ...string) string {
 	def := types[t.Name]
-	if def == nil || parent == t.Name {
+	if def == nil || slices.Contains(parents, t.Name) {
 		return ""
 	}
+	edge := len(parents) == 1 && types.onlyEdges(parents[0])
 	var fields []string
 	for i := range def.Fields {
 		f := &def.Fields[i]
@@ -242,14 +253,17 @@ func (types graphqlTypes) selection(t *graphqlRef, parent string) string {
 			continue
 		}
 		child := f.Type.named()
-		switch child.Kind {
-		case "SCALAR", "ENUM":
+		node := edge && f.Name == "node"
+		switch {
+		case child.Kind == "SCALAR" || child.Kind == "ENUM":
 			fields = append(fields, f.Name)
-		case "OBJECT":
-			if parent == "" {
-				if nested := types.selection(child, t.Name); nested != "" {
-					fields = append(fields, f.Name+" "+nested)
-				}
+		case node || child.Kind == "OBJECT" && len(parents) == 0:
+			nested := types.selection(child, append(parents, t.Name)...)
+			if nested == "" && node {
+				nested = "{ __typename }"
+			}
+			if nested != "" {
+				fields = append(fields, f.Name+" "+nested)
 			}
 		}
 	}
@@ -279,7 +293,7 @@ func (c graphqlCommand) document(types graphqlTypes, variables object, fields st
 		t := c.field.Type.named()
 		switch t.Kind {
 		case "OBJECT", "INTERFACE", "UNION":
-			selection = types.selection(t, "")
+			selection = types.selection(t)
 			if selection == "" {
 				selection = "{ __typename }"
 			}

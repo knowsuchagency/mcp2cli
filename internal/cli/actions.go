@@ -133,9 +133,8 @@ func actionRead(ctx context.Context, c mcpClient, uri string) (string, error) {
 func actionPrompt(ctx context.Context, c mcpClient, name string, args []string) (object, error) {
 	arguments := object{}
 	for _, arg := range args {
-		if k, v, ok := strings.Cut(arg, "="); ok {
-			arguments[k] = v
-		}
+		k, v, _ := strings.Cut(arg, "=")
+		arguments[k] = v
 	}
 	var result struct {
 		Description string

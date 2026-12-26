@@ -417,6 +417,40 @@ def test_wrapped_object_selection_limits_depth_and_recursion(operation):
     assert operation(schema, "--fields", "id", "nodes")["query"] == "query { nodes { id } }"
 
 
+@pytest.mark.parametrize("node, shortcut, selection", [
+    (_named("OBJECT", "User"), False, "edges { cursor node { id name } }"),
+    (_named("INTERFACE", "Entity"), False, "edges { cursor node { id } }"),
+    (_named("UNION", "SearchResult"), False, "edges { cursor node { __typename } }"),
+    # The nodes field already has the items.
+    (_named("OBJECT", "User"), True, "edges { cursor } nodes { id name }"),
+])
+def test_selection_reaches_the_items_of_a_connection(operation, node, shortcut, selection):
+    connection = [
+        _field("edges", _list_of(_named("OBJECT", "ItemEdge"))),
+        _field("pageInfo", _non_null(_named("OBJECT", "PageInfo"))),
+    ]
+    if shortcut:
+        connection.insert(1, _field("nodes", _list_of(node)))
+    schema = {
+        "queryType": {"name": "Query"},
+        "types": [
+            {"name": "Query", "fields": [_field("items", _named("OBJECT", "ItemConnection"))]},
+            {"name": "ItemConnection", "fields": connection},
+            {"name": "ItemEdge", "fields": [_field("cursor", _STRING), _field("node", node)]},
+            {"name": "PageInfo", "fields": [_field("hasNextPage", _named("SCALAR", "Boolean"))]},
+            {"name": "User", "fields": [
+                _field("id", _INT), _field("name", _STRING),
+                _field("friends", _named("OBJECT", "ItemConnection")),
+            ]},
+            {"name": "Entity", "fields": [_field("id", _INT)]},
+            {"name": "SearchResult", "fields": None},
+        ],
+    }
+    assert operation(schema, "items")["query"] == (
+        f"query {{ items {{ {selection} pageInfo {{ hasNextPage }} }} }}"
+    )
+
+
 def _name_collision_schema(query_fields=(), mutation_fields=()):
     """Minimal introspection schema with the given Query/Mutation field names."""
     def field(name):
