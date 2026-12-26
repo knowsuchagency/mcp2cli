@@ -406,6 +406,8 @@ Filtering options:
 
 A GraphQL query and mutation with the same name are listed as `query-NAME` and `mutation-NAME`. A pattern can match either form, so `delete-*` also covers `mutation-delete-user`. Many GraphQL APIs put the verb last, as in `user-delete`, so check the result with `--list`.
 
+A baked tool always uses its saved source. Save a second tool to use another one. `--base-url` can be changed for a single run, for example to try a test server, unless the tool was saved with headers, environment values or OAuth.
+
 Configs are stored in `~/.config/mcp2cli/baked.json`. Override with `MCP2CLI_CONFIG_DIR`.
 
 `bake show` masks the credential values it knows about — the OAuth client secret and every `--auth-header` value — while leaving `env:`/`file:` references readable so the config stays diagnosable. Values baked in with `--env` are printed as stored, so scrub those before pasting the output if an env var carries a token.
