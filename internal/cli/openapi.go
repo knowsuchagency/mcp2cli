@@ -301,12 +301,44 @@ func apiKind(s *apiObject) string {
 	return strings.Join(kinds, "|")
 }
 
+// apiChoices is choicesOf for a schema whose references are resolved.
+func apiChoices(s *apiObject) []any {
+	if enum := s.array("enum"); enum != nil {
+		return enum
+	}
+	if c, ok := s.data["const"]; ok {
+		return []any{c}
+	}
+	for _, key := range []string{"anyOf", "oneOf"} {
+		var choices []any
+		allConst := true
+		for _, v := range s.array(key) {
+			b := apiFlatten(asAPI(v))
+			if b.text("type") == "null" {
+				continue
+			}
+			if c, ok := b.data["const"]; ok {
+				choices = append(choices, c)
+			} else if enum := b.array("enum"); len(enum) == 1 {
+				choices = append(choices, enum[0])
+			} else {
+				allConst = false
+				break
+			}
+		}
+		if allConst && len(choices) > 0 {
+			return choices
+		}
+	}
+	return nil
+}
+
 func (c *apiCommand) addParam(name, loc, desc string, required bool, s *apiObject, style apiStyle) {
 	s = apiNullable(apiFlatten(s))
 	if desc == "" {
 		desc = name
 	}
-	p := parameter{Name: kebab(name), key: name, Location: loc, Description: desc, Required: required || loc == "path", Type: "str", Choices: s.array("enum"), kind: apiKind(s)}
+	p := parameter{Name: kebab(name), key: name, Location: loc, Description: desc, Required: required || loc == "path", Type: "str", Choices: apiChoices(s), kind: apiKind(s)}
 	switch {
 	case loc == "file" && p.kind == "array":
 		p.item = "string"
@@ -321,7 +353,7 @@ func (c *apiCommand) addParam(name, loc, desc string, required bool, s *apiObjec
 		items := apiNullable(apiFlatten(s.child("items")))
 		p.item = apiKind(items)
 		if p.kind == "array" && p.Choices == nil {
-			p.Choices = items.array("enum")
+			p.Choices = apiChoices(items)
 			p.itemChoices = p.Choices != nil
 		}
 	case strings.HasPrefix(p.kind, "integer") || strings.HasPrefix(p.kind, "number"):
