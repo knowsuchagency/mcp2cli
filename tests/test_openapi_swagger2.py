@@ -5,6 +5,7 @@ import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from urllib.parse import quote, quote_plus
 
 import pytest
 from conftest import CLI
@@ -23,6 +24,7 @@ def echo():
                 "method": self.command,
                 "path": self.path,
                 "content_type": self.headers.get("Content-Type"),
+                "x_ids": self.headers.get("X-Ids"),
                 "body": self.rfile.read(length).decode("utf-8"),
             }
             payload = json.dumps(served.get(self.path, received)).encode()
@@ -266,6 +268,35 @@ class TestSwagger2Requests:
         assert got["path"] == (
             "/v2/pet/findByStatus?status=available&status=sold&tags=a,b&ids=1%7C2"
         )
+
+    @pytest.mark.parametrize("collection_format,delimiter", [
+        (None, ","), ("csv", ","), ("ssv", " "), ("tsv", "\t"), ("pipes", "|"),
+    ])
+    def test_arrays_follow_collection_format_in_every_location(
+        self, tmp_path, echo, collection_format, delimiter
+    ):
+        def ids(name, location):
+            p = {"name": name, "in": location, "type": "array", "items": {"type": "integer"}}
+            if collection_format:
+                p["collectionFormat"] = collection_format
+            return p
+
+        spec = _spec(echo.host)
+        spec["paths"] = {"/pets/{ids}": {"post": {
+            "operationId": "movePets",
+            "parameters": [
+                {**ids("ids", "path"), "required": True},
+                ids("not", "query"), ids("X-Ids", "header"), ids("form", "formData"),
+            ],
+        }}}
+        got = _run(
+            tmp_path, spec, "move-pets",
+            "--ids", "1,2", "--not", "3,4", "--x-ids", "5,6", "--form", "7,8",
+        )
+        in_url = quote(delimiter, safe=",")
+        assert got["path"] == f"/v2/pets/1{in_url}2?not=3{in_url}4"
+        assert got["x_ids"] == f"5{delimiter}6"
+        assert got["body"] == f"form=7{quote_plus(delimiter)}8"
 
     def test_form_data_is_sent_urlencoded(self, tmp_path, echo):
         got = _run(
