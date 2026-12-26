@@ -438,6 +438,10 @@ func (c *apiCommand) addBody(content *apiObject) {
 	encoding := content.child(media).child("encoding")
 	for _, name := range props.keys {
 		prop := apiNullable(apiFlatten(props.child(name)))
+		// Read-only fields are for responses, even those the schema requires.
+		if prop.data["readOnly"] == true {
+			continue
+		}
 		loc := "body"
 		if media == apiMultipart && apiBinary(prop) {
 			loc = "file"

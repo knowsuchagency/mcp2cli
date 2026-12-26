@@ -254,6 +254,9 @@ echo '{"name": "Fido", "tag": "dog"}' | mcp2cli --spec ./spec.json create-pet --
 
 `--req-json` and `--stdin` are mutually exclusive.
 
+Body fields that an OpenAPI spec marks `readOnly` are only for responses, so they
+have no flag. If a server wants one anyway, pass it in the JSON.
+
 A body that is not JSON or a form, such as an image or plain text, is sent from
 stdin as it is: `... upload-image --pet-id 1 --stdin < fido.png`. `--help` shows
 its media type.
