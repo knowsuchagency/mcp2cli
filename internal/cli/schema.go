@@ -69,6 +69,21 @@ type parameter struct {
 	itemChoices     bool // Choices are those of a list's items
 }
 
+// chooseFrom lists the choices for an error message, so that the next try needs
+// no look at the help. Some APIs have flags with hundreds of them.
+func (p parameter) chooseFrom() string {
+	var names []string
+	for _, choice := range p.Choices {
+		if choice != nil {
+			names = append(names, fmt.Sprint(choice))
+		}
+	}
+	if len(names) > 20 {
+		return fmt.Sprintf("(--help lists the %d choices)", len(names))
+	}
+	return "(choose from " + strings.Join(names, ", ") + ")"
+}
+
 func kebab(s string) string {
 	var b strings.Builder
 	for i, r := range s {
@@ -579,12 +594,12 @@ func arguments(params []parameter, args []string) (object, error) {
 				for i, item := range items {
 					if item != nil {
 						if items[i], ok = choose(p.Choices, item, p.item); !ok {
-							return nil, fmt.Errorf("invalid choice for %s: %v", option, item)
+							return nil, fmt.Errorf("invalid choice for %s: %v %s", option, item, p.chooseFrom())
 						}
 					}
 				}
 			} else if value, ok = choose(p.Choices, value, p.kind); !ok {
-				return nil, fmt.Errorf("invalid choice for %s", option)
+				return nil, fmt.Errorf("invalid choice for %s: %s %s", option, inline, p.chooseFrom())
 			}
 		}
 		if prev, ok := values[p.key]; ok && !reflect.DeepEqual(prev, value) {

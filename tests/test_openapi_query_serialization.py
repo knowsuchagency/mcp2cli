@@ -193,7 +193,7 @@ def test_all_of_query_params(tmp_path, query_endpoint, argv, raw_query):
 @pytest.mark.parametrize(
     "argv,message",
     [
-        (["--color", "green"], "argument --color: invalid choice: green"),
+        (["--color", "green"], "argument --color: invalid choice: green (choose from red, blue)"),
         (["--levels", "low"], "argument --levels: expected integer"),
     ],
 )

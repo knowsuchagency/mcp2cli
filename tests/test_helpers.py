@@ -252,20 +252,30 @@ def test_list_items_show_and_check_their_choices(schema_server):
         "sizes": {"type": "array", "items": {"type": "integer", "enum": [1, 2]}},
         "levels": {"type": "array", "items": {"enum": ["auto", 1]}},
         "gaps": {"type": "array", "items": {"anyOf": [{"$ref": "#/$defs/Color"}, {"type": "null"}]}},
+        "mode": {"enum": ["fast", "safe"]},
+        "hour": {"type": "integer", "enum": list(range(24))},
     }, defs={"Color": {"type": "string", "enum": ["red", "blue"]}})
     [row] = json.loads(run(*source, "--list", "--json").stdout)
     assert {p["name"]: p["choices"] for p in row["parameters"]} == {
         "colors": ["red", "blue"], "sizes": [1, 2], "levels": ["auto", 1], "gaps": ["red", "blue"],
+        "mode": ["fast", "safe"], "hour": list(range(24)),
     }
     assert "colors (JSON array) [red blue]" in run(*source, "probe", "--help").stdout
     result = run(*source, "probe", "--colors", "blue,red", "--sizes", "2", "--levels", "auto,1", "--gaps", '["red",null]')
     assert json.loads(result.stdout) == {
         "colors": ["blue", "red"], "sizes": [2], "levels": ["auto", 1], "gaps": ["red", None],
     }
-    for flag, value, item in [("--colors", "red,green", "green"), ("--sizes", "[1,3]", "3"), ("--levels", "2", "2")]:
+    for flag, value, message in [
+        ("--colors", "red,green", "green (choose from red, blue)"),
+        ("--sizes", "[1,3]", "3 (choose from 1, 2)"),
+        ("--levels", "2", "2 (choose from auto, 1)"),
+        ("--gaps", "green", "green (choose from red, blue)"),
+        ("--mode", "slow", "slow (choose from fast, safe)"),
+        ("--hour", "24", "24 (--help lists the 24 choices)"),
+    ]:
         result = subprocess.run([*CLI, *source, "probe", flag, value], capture_output=True, encoding="utf-8", timeout=20)
         assert result.returncode != 0
-        assert f"invalid choice for {flag}: {item}" in result.stderr
+        assert f"invalid choice for {flag}: {message}" in result.stderr
 
 
 def test_openapi_pointer_decoding_and_diagnostics(tmp_path):
