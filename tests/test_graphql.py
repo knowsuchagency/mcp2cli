@@ -389,6 +389,33 @@ _REQUIRED_ARGS_SCHEMA = {
 }
 
 
+_INTERFACE_SCHEMA = {
+    "queryType": {"name": "Query"},
+    "types": [
+        {"name": "Query", "fields": [_field("pullRequest", _named("OBJECT", "PullRequest"))]},
+        {"name": "PullRequest", "fields": [
+            _field("title", _STRING),
+            _field("author", _named("INTERFACE", "Actor")),
+            _field("reviewers", _list_of(_named("INTERFACE", "Actor"))),
+            _field("subject", _named("UNION", "Subject")),
+        ]},
+        {"name": "Actor", "fields": [
+            _field("login", _non_null(_STRING)),
+            _field("avatarUrl", _STRING, _arg("size", _INT)),
+            _field("follows", _named("INTERFACE", "Actor")),
+        ]},
+        {"name": "Subject", "fields": None},
+    ],
+}
+
+
+def test_interface_children_get_their_common_fields(operation):
+    # A union has no fields of its own to select.
+    assert operation(_INTERFACE_SCHEMA, "pull-request")["query"] == (
+        "query { pullRequest { title author { login avatarUrl } reviewers { login avatarUrl } } }"
+    )
+
+
 def test_selection_skips_fields_requiring_arguments(operation):
     payload = operation(_REQUIRED_ARGS_SCHEMA, "repository", "--name", "mcp2cli")
     assert payload["query"] == (
