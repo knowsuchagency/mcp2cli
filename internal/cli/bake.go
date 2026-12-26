@@ -96,7 +96,24 @@ func expandBaked(args []string) ([]string, object, error) {
 		argv = append(argv, "--oauth-manual-callback")
 	}
 	// User-provided options go last so explicit overrides take precedence.
-	return append(argv, args[1:]...), cfg, nil
+	expanded := append(slices.Clip(argv), args[1:]...)
+	return expanded, cfg, keepBakedSource(name, argv, expanded)
+}
+
+// A baked tool always uses its saved source. Parsing covers every spelling of a
+// flag, and leaves malformed options to parseOptions.
+func keepBakedSource(name string, saved, expanded []string) error {
+	var want, got options
+	_ = want.flags().Parse(saved)
+	_ = got.flags().Parse(expanded)
+	if got.spec != want.spec || got.endpoint != want.endpoint || got.stdio != want.stdio || got.graphql != want.graphql {
+		return usageError("@%s always uses its saved source. Use 'mcp2cli bake create' to save a second tool for another one.", name)
+	}
+	credentials := len(want.auth) > 0 || len(want.env) > 0 || want.oauth || want.oauthID != "" || want.oauthSecret != ""
+	if credentials && got.baseURL != want.baseURL {
+		return usageError("@%s was saved with credentials, so its base URL is fixed. Use 'mcp2cli bake create' to save a second tool for another one.", name)
+	}
+	return nil
 }
 
 func bakedHeaders(cfg object, visit func([]any, string, string)) error {

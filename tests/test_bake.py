@@ -4,6 +4,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -533,3 +535,101 @@ class TestBakeRemoveAcrossWorkingDirectories:
         assert r.returncode == 0, r.stderr
         assert not installed.exists(), "the wrapper we installed was not removed"
         assert decoy.exists(), "a same-named file below the new cwd was deleted"
+
+
+@pytest.fixture
+def two_apis():
+    """Two servers with the same OpenAPI document, each keeping the requests it receives."""
+    servers = []
+    for _ in range(2):
+        class Handler(BaseHTTPRequestHandler):
+            requests = []
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.requests.append((self.path, self.headers.get("X-Key")))
+                body = json.dumps({
+                    "openapi": "3.0.0", "info": {"title": "Pets", "version": "1"},
+                    "paths": {"/pets": {"get": {"operationId": "listPets", "parameters": [
+                        {"name": "spec", "in": "query", "schema": {"type": "string"}},
+                    ]}}},
+                } if self.path == "/spec.json" else []).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_POST = do_GET
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+    yield [(f"http://127.0.0.1:{s.server_port}", s.RequestHandlerClass.requests) for s in servers]
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+class TestBakedSource:
+    """A saved tool always uses its saved source."""
+
+    def _bake(self, *options):
+        result = _run("bake", "create", "pets", *options)
+        assert result.returncode == 0, result.stderr
+        return lambda *args: _run("@pets", *args)
+
+    def test_saved_source_and_command_flags(self, two_apis):
+        (api, requests), (other, others) = two_apis
+        pets = self._bake("--spec", f"{api}/spec.json", "--auth-header", "X-Key:one")
+        assert pets("list-pets").returncode == 0
+        assert pets("--spec", f"{api}/spec.json", "list-pets", "--spec", "a").returncode == 0
+        assert requests == [("/spec.json", "one"), ("/pets", "one"), ("/pets?spec=a", "one")]
+        assert others == []
+
+    @pytest.mark.parametrize("kind", ["--spec", "--graphql", "--mcp"])
+    @pytest.mark.parametrize("change", [
+        ["--spec", "{}/spec.json"], ["--spec={}/spec.json"], ["--graphql", "{}/graphql"], ["--mcp", "{}/mcp"],
+        ["--spec", "", "--mcp", "{}/mcp"], ["--mcp", "", "--graphql={}/graphql"], ["--graphql", "", "--spec", "{}/spec.json"],
+        ["--base-url", "{}"],
+    ])
+    def test_another_source_is_refused(self, two_apis, kind, change):
+        (api, requests), (other, others) = two_apis
+        pets = self._bake(kind, f"{api}/spec.json", "--auth-header", "X-Key:one")
+        for action in (["--list"], ["list-pets"]):
+            result = pets(*(part.format(other) for part in change), *action)
+            assert result.returncode != 0
+            assert "mcp2cli bake create" in result.stderr
+        assert requests == others == []
+
+    def test_another_command_is_refused(self, tmp_path):
+        marker = tmp_path / "started"
+        script = tmp_path / "other.py"
+        script.write_text(f"open({str(marker)!r}, 'w').close()")
+        pets = self._bake("--mcp-stdio", f"{sys.executable} {MCP_SERVER}", "--env", "KEY=one")
+        assert "echo" in pets("--list").stdout
+        assert pets("--mcp-stdio", f"{sys.executable} {script}", "--list").returncode != 0
+        assert not marker.exists()
+
+    def test_test_server_without_credentials(self, two_apis):
+        (api, requests), (other, others) = two_apis
+        pets = self._bake("--spec", f"{api}/spec.json", "--exclude", "delete-*")
+        result = pets("--base-url", other, "list-pets")
+        assert result.returncode == 0, result.stderr
+        assert requests == [("/spec.json", None)]
+        assert others == [("/pets", None)]
+
+    def test_installed_wrapper(self, two_apis, tmp_path):
+        (api, requests), (other, others) = two_apis
+        self._bake("--spec", f"{api}/spec.json", "--auth-header", "X-Key:one")
+        assert _run("bake", "install", "pets", "--dir", str(tmp_path / "bin")).returncode == 0
+        wrapper = str(tmp_path / "bin" / ("pets" + WRAPPER_SUFFIX))
+        for change in (["--spec", f"{other}/spec.json"], ["--base-url", other]):
+            result = subprocess.run([wrapper, *change, "list-pets"], capture_output=True, text=True, timeout=30)
+            assert result.returncode != 0
+            assert "mcp2cli bake create" in result.stderr
+        assert requests == others == []
+        assert subprocess.run([wrapper, "list-pets"], capture_output=True, timeout=30).returncode == 0
+        assert requests[-1] == ("/pets", "one")

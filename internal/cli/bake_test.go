@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -67,6 +68,75 @@ func TestBakedEnvironmentKeepsCacheKey(t *testing.T) {
 	}
 	if len(caches) != 1 {
 		t.Fatalf("one baked tool uses %d discovery caches", len(caches))
+	}
+}
+
+func TestBakedToolKeepsItsSource(t *testing.T) {
+	t.Setenv("MCP2CLI_CONFIG_DIR", t.TempDir())
+	sources := map[string]string{"spec": "https://api.example.com/spec.json", "mcp": "env:MCP_URL",
+		"mcp-stdio": "server --flag", "graphql": "https://api.example.com/graphql"}
+	for kind, source := range sources {
+		if err := runBake([]string{"create", "saved", "--force", "--" + kind, source}); err != nil {
+			t.Fatal(err)
+		}
+		flag := "--" + kind
+		accepted := [][]string{{}, {"--list"}, {flag, source}, {flag + "=" + source}, {"-" + kind, source}, {"--session", "one", "--list"},
+			// Flags after the command are the command's own.
+			{"run", flag, "other"}}
+		refused := [][]string{{flag, "other"}, {flag + "=other"}, {"-" + kind, "other"}, {"-" + kind + "=other"}, {flag, ""},
+			{"--list", flag, "other", "run"}, {flag, source, flag, "other"}, {"--help", flag, "other"}}
+		for other := range sources {
+			if other != kind {
+				refused = append(refused, []string{"--" + other, "other"}, []string{flag, "", "--" + other, "other"}, []string{flag + "=", "--" + other + "=" + source})
+			}
+		}
+		for _, args := range accepted {
+			if _, _, err := expandBaked(append([]string{"@saved"}, args...)); err != nil {
+				t.Errorf("%s: refused %q: %v", kind, args, err)
+			}
+		}
+		for _, args := range refused {
+			if _, _, err := expandBaked(append([]string{"@saved"}, args...)); err == nil {
+				t.Errorf("%s: accepted %q", kind, args)
+			} else if !strings.Contains(err.Error(), "mcp2cli bake create") {
+				t.Errorf("%s: unhelpful error for %q: %v", kind, args, err)
+			}
+		}
+	}
+}
+
+func TestBakedToolBaseURL(t *testing.T) {
+	const saved, other = "https://api.example.com", "https://test.example.com"
+	for _, test := range []struct {
+		name    string
+		options []string
+		fixed   bool
+	}{
+		{"plain", nil, false},
+		{"base URL only", []string{"--base-url", saved}, false},
+		{"filters", []string{"--exclude", "delete-*"}, false},
+		{"header", []string{"--auth-header", "X-Key:one"}, true},
+		{"header and base URL", []string{"--auth-header", "X-Key:one", "--base-url", saved}, true},
+		{"env", []string{"--env", "KEY=one"}, true},
+		{"OAuth", []string{"--oauth"}, true},
+		{"OAuth client", []string{"--oauth-client-id", "id"}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("MCP2CLI_CONFIG_DIR", t.TempDir())
+			if err := runBake(append([]string{"create", "saved", "--spec", saved + "/spec.json"}, test.options...)); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{"--base-url", other}, {"--base-url=" + other}, {"-base-url", other}, {"--base-url", saved, "--base-url", other}} {
+				if _, _, err := expandBaked(append([]string{"@saved"}, args...)); (err != nil) != test.fixed {
+					t.Errorf("wrong result for %q: %v", args, err)
+				}
+			}
+			if slices.Contains(test.options, "--base-url") {
+				if _, _, err := expandBaked([]string{"@saved", "--base-url", saved}); err != nil {
+					t.Errorf("refused the saved base URL: %v", err)
+				}
+			}
+		})
 	}
 }
 

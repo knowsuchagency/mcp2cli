@@ -372,6 +372,8 @@ mcp2cli bake install petstore    # creates ~/.local/bin/petstore wrapper
 
 Filter options: `--include` (glob whitelist), `--exclude` (glob blacklist), `--methods` (HTTP methods, OpenAPI only).
 
+A baked tool always uses its saved source. Save a second tool to use another one. `--base-url` can be changed for a single run, for example to try a test server, unless the tool was saved with headers, environment values or OAuth.
+
 Configs stored in `~/.config/mcp2cli/baked.json` (override with `MCP2CLI_CONFIG_DIR`).
 
 ### Caching
