@@ -354,6 +354,46 @@ def test_other_values_are_no_choice(tmp_path, argv):
     assert f"argument {argv[0]}: invalid choice: {argv[1]}" in result.stderr
 
 
+LIST_CHOICES = {
+    "type": "object",
+    "properties": {
+        "status": {"type": "array", "items": {"type": "string", "enum": ["available", "sold"]}},
+        "sizes": {"type": "array", "items": {"type": "integer", "enum": [1, 2]}},
+        "levels": {"type": "array", "items": {"enum": ["auto", 1]}},
+        "gaps": {"type": "array", "items": {"type": "string", "nullable": True, "enum": ["a", "b"]}},
+    },
+}
+
+
+def test_list_items_show_their_choices(tmp_path):
+    result = _run(tmp_path, _spec("http://unused", LIST_CHOICES), "--list")
+    params = json.loads(result.stdout)[0]["parameters"]
+    assert {p["name"]: p["choices"] for p in params} == {
+        "status": ["available", "sold"], "sizes": [1, 2], "levels": ["auto", 1], "gaps": ["a", "b"],
+    }
+
+
+@pytest.mark.parametrize(
+    "argv,body",
+    [
+        (["--status", "sold,available", "--sizes", "[2]"], {"status": ["sold", "available"], "sizes": [2]}),
+        (["--levels", "auto,1", "--gaps", '["b",null]'], {"levels": ["auto", 1], "gaps": ["b", None]}),
+        (["--status", "[]"], {"status": []}),
+    ],
+)
+def test_list_items_take_their_choices(tmp_path, body_endpoint, argv, body):
+    result = _run(tmp_path, _spec(body_endpoint, LIST_CHOICES), "create-pet", *argv)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["body"] == body
+
+
+@pytest.mark.parametrize("flag,value,item", [("--status", "sold,gone", "gone"), ("--sizes", "[1,3]", "3"), ("--levels", "2", "2")])
+def test_list_items_are_checked(tmp_path, flag, value, item):
+    result = _run(tmp_path, _spec("http://unused", LIST_CHOICES), "create-pet", flag, value)
+    assert result.returncode != 0
+    assert f"argument {flag}: invalid choice: {item}" in result.stderr
+
+
 def test_nullable_body_flags_are_marked(tmp_path):
     spec = _spec("http://unused", NULLABLE_BODY)
     params = _params(tmp_path, spec)

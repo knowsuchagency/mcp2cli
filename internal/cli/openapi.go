@@ -318,7 +318,12 @@ func (c *apiCommand) addParam(name, loc, desc string, required bool, s *apiObjec
 		p.Type = "boolean"
 	case p.kind == "object" || p.kind == "array":
 		p.Description += " (JSON " + p.kind + ")"
-		p.item = apiKind(apiNullable(apiFlatten(s.child("items"))))
+		items := apiNullable(apiFlatten(s.child("items")))
+		p.item = apiKind(items)
+		if p.kind == "array" && p.Choices == nil {
+			p.Choices = items.array("enum")
+			p.itemChoices = p.Choices != nil
+		}
 	case strings.HasPrefix(p.kind, "integer") || strings.HasPrefix(p.kind, "number"):
 		p.Type = strings.ReplaceAll(strings.ReplaceAll(p.kind, "integer", "int"), "number", "float")
 	}

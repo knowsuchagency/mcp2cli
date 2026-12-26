@@ -183,9 +183,11 @@ func (c graphqlCommand) parameters(types graphqlTypes) []parameter {
 		t := &arg.Type
 		// The items of a list can be non-null while the list itself is optional.
 		p.Required = t.Kind == "NON_NULL" && arg.Default == nil
-		list := false
+		lists := 0
 		for t.OfType != nil {
-			list = list || t.Kind == "LIST"
+			if t.Kind == "LIST" {
+				lists++
+			}
 			t = t.OfType
 		}
 		switch t.Name {
@@ -198,8 +200,14 @@ func (c graphqlCommand) parameters(types graphqlTypes) []parameter {
 		case "String", "ID":
 			p.kind = "string"
 		}
+		if enum := types[t.Name]; enum != nil && t.Kind == "ENUM" && lists < 2 {
+			for _, value := range enum.EnumValues {
+				p.Choices = append(p.Choices, value.Name)
+			}
+		}
 		switch {
-		case list:
+		case lists > 0:
+			p.itemChoices = p.Choices != nil
 			p.item = p.kind
 			if p.item == "" {
 				p.item = "string"
@@ -211,11 +219,6 @@ func (c graphqlCommand) parameters(types graphqlTypes) []parameter {
 			p.Description += " (JSON object)"
 		case t.Kind == "ENUM":
 			p.kind, p.Type = "string", "str"
-			if enum := types[t.Name]; enum != nil {
-				for _, value := range enum.EnumValues {
-					p.Choices = append(p.Choices, value.Name)
-				}
-			}
 		}
 		// An argument left out and one set to null differ, as in a mutation that
 		// clears a field.

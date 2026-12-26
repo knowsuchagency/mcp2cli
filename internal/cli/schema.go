@@ -66,6 +66,7 @@ type parameter struct {
 	Choices         []any  `json:"choices,omitempty"`
 	Nullable        bool   `json:"nullable,omitempty"` // the value "null" sends JSON null
 	key, kind, item string
+	itemChoices     bool // Choices are those of a list's items
 }
 
 func kebab(s string) string {
@@ -351,6 +352,10 @@ func (t tool) parameters() ([]parameter, error) {
 		item, _ := s["items"].(object)
 		p := parameter{Name: name, key: key, kind: kindOf(s), item: kindOf(resolveSchema(root, item)), Location: "tool_input", Required: required[key], Type: "str"}
 		p.Choices = choicesOf(root, s)
+		if p.kind == "array" && p.Choices == nil {
+			p.Choices = choicesOf(root, resolveSchema(root, item))
+			p.itemChoices = p.Choices != nil
+		}
 		// A choice spelled "null" keeps the word for the string.
 		p.Nullable = isNullable(root, source, map[string]bool{}) && !slices.Contains(p.Choices, any("null"))
 		p.Description, _ = source["description"].(string)
@@ -459,6 +464,32 @@ func coerce(value, kind, item string) (any, error) {
 	return value, nil
 }
 
+// choose returns the choice that a value of the given kind stands for, and
+// whether there is one. Without choices, any value does.
+func choose(choices []any, value any, kind string) (any, bool) {
+	if len(choices) == 0 {
+		return value, true
+	}
+	for _, c := range choices {
+		_, number := c.(json.Number)
+		if number && apiEqual(c, value) || reflect.DeepEqual(c, value) {
+			return value, true
+		}
+	}
+	// Mixed or untyped choices leave the flag a string: match numbers and booleans as typed.
+	if kind == "" {
+		for _, c := range choices {
+			switch c.(type) {
+			case json.Number, bool:
+				if value == fmt.Sprint(c) {
+					return c, true
+				}
+			}
+		}
+	}
+	return value, false
+}
+
 func arguments(params []parameter, args []string) (object, error) {
 	flags := make(map[string]parameter, len(params))
 	for _, p := range params {
@@ -543,29 +574,17 @@ func arguments(params []parameter, args []string) (object, error) {
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", option, err)
 			}
-			if len(p.Choices) > 0 {
-				allowed := false
-				for _, c := range p.Choices {
-					_, number := c.(json.Number)
-					if number && apiEqual(c, value) || reflect.DeepEqual(c, value) {
-						allowed = true
-						break
-					}
-				}
-				// Mixed or untyped choices leave the flag a string: match numbers and booleans as typed.
-				if !allowed && p.kind == "" {
-					for _, c := range p.Choices {
-						switch c.(type) {
-						case json.Number, bool:
-							if value == fmt.Sprint(c) {
-								value, allowed = c, true
-							}
+			if p.itemChoices {
+				items, _ := value.([]any)
+				for i, item := range items {
+					if item != nil {
+						if items[i], ok = choose(p.Choices, item, p.item); !ok {
+							return nil, fmt.Errorf("invalid choice for %s: %v", option, item)
 						}
 					}
 				}
-				if !allowed {
-					return nil, fmt.Errorf("invalid choice for %s", option)
-				}
+			} else if value, ok = choose(p.Choices, value, p.kind); !ok {
+				return nil, fmt.Errorf("invalid choice for %s", option)
 			}
 		}
 		if prev, ok := values[p.key]; ok && !reflect.DeepEqual(prev, value) {
