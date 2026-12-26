@@ -57,7 +57,7 @@ func expandBaked(args []string) ([]string, object, error) {
 	switch kind {
 	case "":
 		kind = "spec"
-	case "spec", "mcp", "mcp_stdio":
+	case "spec", "mcp", "mcp_stdio", "graphql":
 	default:
 		return nil, nil, fmt.Errorf("invalid source type for baked tool '%s'", name)
 	}
@@ -262,17 +262,17 @@ func runBake(args []string) error {
 	}
 	switch cmd {
 	case "create":
-		for _, kind := range []string{"spec", "mcp", "mcp_stdio"} {
+		for _, kind := range []string{"spec", "mcp", "mcp_stdio", "graphql"} {
 			if source, ok := changes[kind]; ok {
 				if changes["source_type"] != nil {
-					return errors.New("--spec, --mcp, and --mcp-stdio are mutually exclusive.")
+					return errors.New("--spec, --mcp, --mcp-stdio, and --graphql are mutually exclusive.")
 				}
 				changes["source_type"], changes["source"] = kind, source
 				delete(changes, kind)
 			}
 		}
 		if changes["source_type"] == nil {
-			return errors.New("one of --spec, --mcp, or --mcp-stdio is required.")
+			return errors.New("one of --spec, --mcp, --mcp-stdio, or --graphql is required.")
 		}
 		if cfg != nil && !force {
 			return fmt.Errorf("'%s' already exists. Use --force to overwrite.", name)
@@ -351,6 +351,7 @@ func registerBakeFlags(fs *flag.FlagSet, cfg object, create bool, force *bool) {
 	text("spec", "OpenAPI spec URL or path")
 	text("mcp", "MCP server URL")
 	text("mcp_stdio", "MCP stdio command")
+	text("graphql", "GraphQL endpoint URL")
 	text("oauth_client_id", "OAuth client ID")
 	text("oauth_client_secret", "OAuth client secret")
 	text("oauth_client_name", "OAuth client name")

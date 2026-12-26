@@ -369,7 +369,7 @@ For an argument that can be `null`, `--help` marks its flag `(or null)` and `--n
 
 ### Bake mode — save connection settings
 
-Tired of repeating `--spec`/`--mcp`/`--mcp-stdio` plus auth flags on every invocation? Bake them into a named configuration:
+Tired of repeating `--spec`/`--mcp`/`--mcp-stdio`/`--graphql` plus auth flags on every invocation? Bake them into a named configuration:
 
 ```bash
 # Create a baked tool from an OpenAPI spec
@@ -379,6 +379,10 @@ mcp2cli bake create petstore --spec https://api.example.com/spec.json \
 # Create a baked tool from an MCP stdio server
 mcp2cli bake create myfs --mcp-stdio "npx -y @modelcontextprotocol/server-filesystem /tmp" \
   --include "search-*,list-*" --exclude "list-allowed-*"
+
+# Create a baked tool from a GraphQL endpoint
+mcp2cli bake create shop --graphql https://api.example.com/graphql \
+  --auth-header "Authorization:env:SHOP_TOKEN" --exclude "delete-*"
 
 # Use a baked tool with @ prefix — no connection flags needed
 mcp2cli @petstore --list
