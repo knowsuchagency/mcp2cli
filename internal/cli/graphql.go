@@ -317,6 +317,45 @@ func (types graphqlTypes) unionSelection(def *graphqlType) string {
 	return selection + " }"
 }
 
+// graphqlComplete reports whether fields closes every brace that it opens, and no
+// other. Braces in strings and comments don't count.
+func graphqlComplete(fields string) bool {
+	depth := 0
+	for i := 0; i < len(fields); i++ {
+		switch fields[i] {
+		case '{':
+			depth++
+		case '}':
+			if depth--; depth < 0 {
+				return false
+			}
+		case '#':
+			end := strings.IndexAny(fields[i:], "\r\n")
+			if end < 0 {
+				return false // It would hide the braces that follow.
+			}
+			i += end
+		case '"':
+			quote := `"`
+			if strings.HasPrefix(fields[i:], `"""`) {
+				quote = `"""`
+			}
+			for i += len(quote); !strings.HasPrefix(fields[i:], quote); i++ {
+				if i == len(fields) || len(quote) == 1 && (fields[i] == '\n' || fields[i] == '\r') {
+					return false
+				}
+				if len(quote) == 1 && fields[i] == '\\' && i+1 < len(fields) {
+					i++
+				} else if strings.HasPrefix(fields[i:], `\"""`) {
+					i += 3
+				}
+			}
+			i += len(quote) - 1
+		}
+	}
+	return depth == 0
+}
+
 func (c graphqlCommand) document(types graphqlTypes, variables object, fields string) string {
 	var declarations, bindings []string
 	for _, arg := range c.field.Args {
@@ -440,7 +479,8 @@ func runGraphQL(o options, args []string) error {
 	list := len(args) == 0 || o.list || o.search != ""
 	rows := []object{}
 	for _, c := range commands {
-		if !o.allowed(c.name, "") {
+		// A filter for delete-* also covers mutation-delete-user.
+		if !o.allowed(c.name, "", kebab(c.field.Name)) {
 			continue
 		}
 		if list {
@@ -449,6 +489,10 @@ func runGraphQL(o options, args []string) error {
 		}
 		if c.name != args[0] {
 			continue
+		}
+		// Text that closes the command's own braces could add one that is filtered out.
+		if o.filtered() && !graphqlComplete(o.fields) {
+			return usageError("argument --fields: braces and quotes must be balanced")
 		}
 		params := c.parameters(types)
 		flags := args[1:]

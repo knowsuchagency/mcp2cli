@@ -720,3 +720,90 @@ def test_a_baked_tool_has_one_source(tmp_path):
     result = _run(["bake", "create", "both", "--graphql", "http://a.test", "--mcp", "http://b.test"], env=env)
     assert result.returncode == 1
     assert "--graphql are mutually exclusive" in result.stderr
+
+
+@pytest.fixture
+def baked_shop(graphql_endpoint, tmp_path):
+    """Save an endpoint with filters, and return how to run it and what was sent."""
+    run, requests = graphql_endpoint
+    schema = {
+        "queryType": {"name": "Query"},
+        "mutationType": {"name": "Mutation"},
+        "types": [
+            {"name": "Query", "fields": [_field("deleteLog", _STRING), _field("dup", _STRING), _field("getUser", _named("OBJECT", "User"))]},
+            {"name": "Mutation", "fields": [
+                _field("deleteLog", _STRING), _field("dup", _STRING), _field("deleteUser", _STRING),
+                _field("updateUser", _named("OBJECT", "User")),
+            ]},
+            {"name": "User", "fields": [_field("id", _STRING), _field("friend", _named("OBJECT", "User"), _arg("q", _STRING))]},
+        ],
+    }
+    assert run(schema, "--list", reply={"data": {"updateUser": {"id": "1"}}}).returncode == 0
+    env = {**os.environ, "MCP2CLI_CONFIG_DIR": str(tmp_path / "config"), "MCP2CLI_CACHE_DIR": str(tmp_path / "cache")}
+
+    def bake(*filters):
+        result = _run(["bake", "create", "shop", "--force", "--graphql", run.url, *filters], env=env)
+        assert result.returncode == 0, result.stderr
+        return lambda *args: _run(["@shop", *args], env=env)
+
+    return bake, requests
+
+
+@pytest.mark.parametrize("filters,names", [
+    (["--exclude", "delete-*"], ["get-user", "query-dup", "mutation-dup", "update-user"]),
+    (["--exclude", "mutation-delete-log,dup"], ["get-user", "query-delete-log", "delete-user", "update-user"]),
+    (["--include", "delete-log"], ["query-delete-log", "mutation-delete-log"]),
+    (["--include", "query-*"], ["query-delete-log", "query-dup"]),
+    (["--include", "dup", "--exclude", "mutation-*"], ["query-dup"]),
+])
+def test_filters_match_the_name_behind_a_prefix(baked_shop, filters, names):
+    bake, requests = baked_shop
+    shop = bake(*filters)
+    listed = [row["name"] for row in json.loads(shop("--list", "--json").stdout)]
+    assert sorted(listed) == sorted(names)
+    if "mutation-delete-log" not in names:
+        assert shop("mutation-delete-log").returncode != 0
+        assert requests == []
+
+
+@pytest.mark.parametrize("fields", [
+    "id } deleteUser x: updateUser { id",
+    "id } deleteUser #",
+    "id } deleteUser x: updateUser { id # {",
+    'friend(q: "{") { id } } deleteUser x: updateUser { id',
+    'friend(q: """ \\""" { """) { id } } deleteUser x: updateUser { id',
+    'friend(q: "\\"{") { id } } deleteUser x: updateUser { id',
+    "id } } mutation Other { deleteUser x: updateUser { id",
+    "friend { id",
+])
+def test_fields_stay_inside_a_filtered_command(baked_shop, fields):
+    bake, requests = baked_shop
+    result = bake("--exclude", "delete-*")("--fields", fields, "update-user")
+    assert result.returncode == 2, result.stdout
+    assert "--fields" in result.stderr
+    assert requests == []
+
+
+@pytest.mark.parametrize("fields", [
+    "id",
+    "id friend { id friend { id } }",
+    'other: friend(q: "} deleteUser {") { id }',
+    'friend(q: """ } "quoted" \\""" } """) { id }',
+    'friend(q: "a \\" }") { id }',
+    'friend(q: "") { id }',
+    "... on User { id } ... @include(if: true) { id }",
+    "id # a } comment\n friend { id }",
+    "find(where: {a: {b: 1}}, in: [{c: 2}]) { id }",
+])
+def test_complete_fields_still_work_in_a_filtered_command(baked_shop, fields):
+    bake, requests = baked_shop
+    result = bake("--exclude", "delete-*")("--fields", fields, "update-user")
+    assert result.returncode == 0, result.stderr
+    assert requests[-1]["query"] == "mutation { updateUser { " + fields + " } }"
+
+
+def test_fields_are_only_checked_with_filters(baked_shop):
+    bake, requests = baked_shop
+    fields = "...Names } } fragment Names on User { friend { id"
+    assert bake()("--fields", fields, "update-user").returncode == 0
+    assert requests[-1]["query"] == "mutation { updateUser { " + fields + " } }"
