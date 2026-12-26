@@ -331,3 +331,26 @@ def test_nullable_body_flags_are_marked(tmp_path):
     content = spec["paths"]["/pets"]["post"]["requestBody"]["content"]
     content["application/x-www-form-urlencoded"] = content.pop("application/json")
     assert not any(p.get("nullable") for p in _params(tmp_path, spec).values())
+
+
+@pytest.mark.parametrize(
+    "argv,flag",
+    [
+        (["--note", "a", "--note", "b"], "--note"),
+        (["--toys", "ball", "--toys", "bone"], "--toys"),
+        (["--vaccinated", "--no-vaccinated"], "--vaccinated"),
+        (["--age", "3", "--age", "null"], "--age"),
+        (["--req-json", '{"note":"a"}', "--req-json", '{"note":"b"}'], "--req-json"),
+    ],
+)
+def test_a_flag_given_twice_with_different_values_is_an_error(tmp_path, argv, flag):
+    result = _run(tmp_path, _spec("http://unused", NULLABLE_BODY), "create-pet", *argv)
+    assert result.returncode != 0
+    assert f"conflicting values for {flag}\n" in result.stderr
+
+
+def test_a_flag_can_repeat_its_value(tmp_path, body_endpoint):
+    argv = ["--age", "3", "--age=3", "--toys", "ball,bone", "--toys", '["ball", "bone"]']
+    result = _run(tmp_path, _spec(body_endpoint, NULLABLE_BODY), "create-pet", *argv)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["body"] == {"age": 3, "toys": ["ball", "bone"]}
