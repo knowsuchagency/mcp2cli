@@ -166,6 +166,9 @@ func apiValue(raw, kind, item string) (any, error) {
 				}
 			}
 		}
+		if strings.HasSuffix(kind, "|json") {
+			return apiValue(raw, "", "")
+		}
 		if !strings.HasSuffix(kind, "|str") {
 			return nil, fmt.Errorf("expected %s", kind)
 		}

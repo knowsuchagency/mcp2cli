@@ -505,6 +505,23 @@ def test_a_flag_given_twice_with_different_values_is_an_error(tmp_path, argv, fl
     assert f"conflicting values for {flag}\n" in result.stderr
 
 
+@pytest.mark.parametrize("argv,sent", [
+    (["--ids", "[1,2]", "--size", '{"w": 1.5}'], {"ids": [1, 2], "size": {"w": 1.5}}),
+    (["--ids", "7", "--size", "2.5"], {"ids": 7, "size": 2.5}),
+    (["--text", "[4]"], {"text": "[4]"}),
+])
+def test_a_number_or_json_flag_sends_json(tmp_path, body_endpoint, argv, sent):
+    # FastAPI writes a field of type int | list[int] like ids.
+    schema = {"type": "object", "properties": {
+        "ids": {"anyOf": [{"type": "integer"}, {"type": "array", "items": {"type": "integer"}}]},
+        "size": {"anyOf": [{"type": "number"}, {"type": "object"}, {"type": "null"}]},
+        "text": {"anyOf": [{"type": "integer"}, {"type": "string"}]},
+    }}
+    result = _run(tmp_path, _spec(body_endpoint, schema), "create-pet", *argv)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["body"] == sent
+
+
 def test_a_flag_can_repeat_its_value(tmp_path, body_endpoint):
     argv = ["--age", "3", "--age=3", "--toys", "ball,bone", "--toys", '["ball", "bone"]']
     result = _run(tmp_path, _spec(body_endpoint, NULLABLE_BODY), "create-pet", *argv)
