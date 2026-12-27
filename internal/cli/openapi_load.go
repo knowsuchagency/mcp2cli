@@ -209,8 +209,12 @@ func parseAPISpec(raw []byte, source string) (*apiObject, error) {
 	return root, nil
 }
 
+func isRemoteSpec(source string) bool {
+	return strings.HasPrefix(source, "https://") || strings.HasPrefix(source, "http://")
+}
+
 func loadAPISpec(o options) (*apiObject, error) {
-	remote := strings.HasPrefix(o.spec, "https://") || strings.HasPrefix(o.spec, "http://")
+	remote := isRemoteSpec(o.spec)
 	var r io.ReadCloser
 	if remote {
 		var cached json.RawMessage

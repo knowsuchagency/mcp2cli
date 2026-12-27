@@ -294,6 +294,7 @@ func runBake(args []string) error {
 		if changes["source_type"] == nil {
 			return errors.New("one of --spec, --mcp, --mcp-stdio, or --graphql is required.")
 		}
+		anchorPaths(changes)
 		if cfg != nil && !force {
 			return fmt.Errorf("'%s' already exists. Use --force to overwrite.", name)
 		}
@@ -320,6 +321,43 @@ func runBake(args []string) error {
 	}
 	fmt.Printf("Baked tool '%s' %sd.\n", name, cmd)
 	return nil
+}
+
+// anchorPaths makes the file paths in a new config absolute, since the tool can
+// run in any directory. The files are not read here.
+func anchorPaths(cfg object) {
+	abs := func(path string) string {
+		// A path from the root needs no working directory, on Windows too.
+		if path == "" || os.IsPathSeparator(path[0]) {
+			return path
+		}
+		if full, err := filepath.Abs(path); err == nil {
+			return full
+		}
+		return path
+	}
+	ref := func(value string) string {
+		if path, ok := strings.CutPrefix(value, "file:"); ok {
+			return "file:" + abs(path)
+		}
+		return value
+	}
+	if source, _ := cfg["source"].(string); cfg["source_type"] == "spec" {
+		if !isRemoteSpec(source) {
+			cfg["source"] = abs(source)
+		}
+	} else if cfg["source_type"] == "mcp" {
+		cfg["source"] = ref(source)
+	}
+	for _, key := range []string{"oauth_client_id", "oauth_client_secret"} {
+		if value, ok := cfg[key].(string); ok {
+			cfg[key] = ref(value)
+		}
+	}
+	headers, _ := cfg["auth_headers"].([][2]string)
+	for i := range headers {
+		headers[i][1] = ref(headers[i][1])
+	}
 }
 
 func registerBakeFlags(fs *flag.FlagSet, cfg object, create bool, force *bool) {

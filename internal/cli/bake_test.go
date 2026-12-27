@@ -140,6 +140,49 @@ func TestBakedToolBaseURL(t *testing.T) {
 	}
 }
 
+func TestBakedPathsWorkInEveryDirectory(t *testing.T) {
+	t.Setenv("MCP2CLI_CONFIG_DIR", t.TempDir())
+	project := t.TempDir()
+	for name, text := range map[string]string{"api.json": `{"openapi":"3.0.0","paths":{}}`, "url": "https://example.com/mcp", "key": "one", "secret": "two"} {
+		if err := os.WriteFile(filepath.Join(project, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, source := range [][]string{{"--spec", "./api.json", "--base-url", "https://example.com"}, {"--mcp", "file:url"}} {
+		t.Run(source[0], func(t *testing.T) {
+			t.Chdir(project)
+			if err := runBake(append([]string{"create", "saved", "--force", "--auth-header", "X-Key:file:key", "--auth-header", "X-Text:key",
+				"--oauth-client-id", "file:./key", "--oauth-client-secret", "file:secret"}, source...)); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(t.TempDir())
+			args, _, err := expandBaked([]string{"@saved"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			o, _, err := parseOptions(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o.spec != "" {
+				if _, err := loadAPISpec(o); err != nil {
+					t.Error(err)
+				}
+			} else if o.endpoint != "https://example.com/mcp" {
+				t.Errorf("endpoint = %q", o.endpoint)
+			}
+			if o.oauthID != "one" || o.oauthSecret != "two" {
+				t.Errorf("OAuth client = %q, %q", o.oauthID, o.oauthSecret)
+			}
+			for i, want := range []string{"one", "key"} {
+				if _, value, err := authPair(o.auth[i]); err != nil || value != want {
+					t.Errorf("header value = %q, %v, want %q", value, err, want)
+				}
+			}
+		})
+	}
+}
+
 func TestBakeUnicodeSecret(t *testing.T) {
 	for value, want := range map[string]string{"äüöß": "****", "äüößxyz": "äüöß****"} {
 		if got := maskBakedSecret(value); got != want {
