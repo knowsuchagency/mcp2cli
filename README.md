@@ -367,6 +367,22 @@ mcp2cli introspects the endpoint, discovers queries and mutations, auto-generate
 
 For an argument that can be `null`, `--help` marks its flag `(or null)` and `--name null` sends `null`, for example to clear a field in a mutation. Without the flag the argument is left out. To send the text `"null"` instead, use `--req-json '{"name": "null"}'`.
 
+### Values outside the listed choices
+
+When a flag lists choices, as `--help` shows them, mcp2cli refuses any other
+value before it sends the request. A spec or schema can be incomplete or out of
+date. `--no-strict-choices`, given before the command, sends such a value anyway
+and leaves the server to judge it:
+
+```bash
+mcp2cli --spec ./spec.json --no-strict-choices list-pets --status archived
+```
+
+It works with MCP, OpenAPI and GraphQL sources. Values must still have the right
+type, such as a number for an integer flag. To save it with a baked tool, use
+`mcp2cli bake create` or `bake update` with `--no-strict-choices`, and
+`bake update NAME --no-strict-choices=false` to turn the check back on.
+
 ### Bake mode — save connection settings
 
 Tired of repeating `--spec`/`--mcp`/`--mcp-stdio`/`--graphql` plus auth flags on every invocation? Bake them into a named configuration:

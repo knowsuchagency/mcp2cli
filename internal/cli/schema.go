@@ -67,6 +67,15 @@ type parameter struct {
 	Nullable        bool   `json:"nullable,omitempty"` // the value "null" sends JSON null
 	key, kind, item string
 	itemChoices     bool // Choices are those of a list's items
+	unlisted        bool // a value that is not among Choices is sent as well
+}
+
+// allowUnlisted turns the choices into suggestions, for --no-strict-choices. A
+// listed value is still sent as the choice it stands for.
+func allowUnlisted(params []parameter) {
+	for i := range params {
+		params[i].unlisted = true
+	}
 }
 
 // chooseFrom lists the choices for an error message, so that the next try needs
@@ -593,12 +602,12 @@ func arguments(params []parameter, args []string) (object, error) {
 				items, _ := value.([]any)
 				for i, item := range items {
 					if item != nil {
-						if items[i], ok = choose(p.Choices, item, p.item); !ok {
+						if items[i], ok = choose(p.Choices, item, p.item); !ok && !p.unlisted {
 							return nil, fmt.Errorf("invalid choice for %s: %v %s", option, item, p.chooseFrom())
 						}
 					}
 				}
-			} else if value, ok = choose(p.Choices, value, p.kind); !ok {
+			} else if value, ok = choose(p.Choices, value, p.kind); !ok && !p.unlisted {
 				return nil, fmt.Errorf("invalid choice for %s: %s %s", option, inline, p.chooseFrom())
 			}
 		}

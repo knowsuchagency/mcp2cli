@@ -292,13 +292,13 @@ func (c apiCommand) parse(args []string) (apiInput, error) {
 			items, _ := v.([]any)
 			for i, item := range items {
 				if item != nil {
-					if items[i], known = apiChoice(p.Choices, item, p.item); !known {
+					if items[i], known = apiChoice(p.Choices, item, p.item); !known && !p.unlisted {
 						return in, usageError("argument %s: invalid choice: %v %s", option, item, p.chooseFrom())
 					}
 				}
 			}
 		} else if len(p.Choices) > 0 {
-			if v, known = apiChoice(p.Choices, v, p.kind); !known {
+			if v, known = apiChoice(p.Choices, v, p.kind); !known && !p.unlisted {
 				return in, usageError("argument %s: invalid choice: %s %s", option, raw, p.chooseFrom())
 			}
 		}
