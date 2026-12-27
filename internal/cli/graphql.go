@@ -385,19 +385,27 @@ func (c graphqlCommand) document(types graphqlTypes, variables object, fields st
 	return op + " { " + field + " " + selection + " }"
 }
 
-func (o options) graphqlPost(client *http.Client, payload object, timeout time.Duration, out any) error {
+func (o options) graphqlRequest(ctx context.Context, payload object) (*http.Request, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.graphql, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if err := o.setHeaders(req); err != nil {
+		return nil, err
+	}
+	return req, nil
+}
+
+func (o options) graphqlPost(client *http.Client, payload object, timeout time.Duration, out any) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := o.graphqlRequest(ctx, payload)
+	if err != nil {
 		return err
 	}
 	resp, err := client.Do(req)
@@ -519,6 +527,13 @@ func runGraphQL(o options, args []string) error {
 			variables = nil
 		}
 		payload := object{"query": c.document(types, variables, o.fields), "variables": variables}
+		if o.dryRun {
+			req, err := o.graphqlRequest(context.Background(), payload)
+			if err != nil {
+				return err
+			}
+			return o.showRequest(req)
+		}
 		var result object
 		if err := o.graphqlPost(client, payload, 60*time.Second, &result); err != nil {
 			return err

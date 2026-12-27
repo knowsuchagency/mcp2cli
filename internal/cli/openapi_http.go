@@ -267,6 +267,9 @@ func (c apiCommand) execute(o options, base string, args []string) error {
 	for k, v := range headers {
 		req.Header[k] = v
 	}
+	if o.dryRun {
+		return o.showRequest(req)
+	}
 	resp, err := o.httpClient().Do(req)
 	if err != nil {
 		return err
