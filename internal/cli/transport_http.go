@@ -76,7 +76,10 @@ func (h *mcpHTTP) request(ctx context.Context, method string, data []byte) (*htt
 	client := h.client
 	if method == http.MethodGet {
 		req.Header.Set("Accept", "text/event-stream")
-		// Unlike POST, a GET stream lasts for the lifetime of the connection.
+	}
+	if method == http.MethodGet || rpcMethod(data) == "tools/call" {
+		// A GET stream lasts for the lifetime of the connection, and a tool may
+		// take as long as it needs, as it does over stdio.
 		client = &http.Client{Transport: client.Transport, CheckRedirect: client.CheckRedirect, Jar: client.Jar}
 	}
 	resp, err := client.Do(req)
@@ -114,9 +117,10 @@ func (h *mcpHTTP) request(ctx context.Context, method string, data []byte) (*htt
 	return resp, nil
 }
 
-func isInitialize(data []byte) bool {
+func rpcMethod(data []byte) string {
 	var msg struct{ Method string }
-	return json.Unmarshal(data, &msg) == nil && msg.Method == "initialize"
+	_ = json.Unmarshal(data, &msg)
+	return msg.Method
 }
 
 var mcpNameParam = map[string]string{"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
@@ -184,7 +188,7 @@ func (h *mcpHTTP) exchange(ctx context.Context, data []byte, id int) (json.RawMe
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if !h.modern && isInitialize(data) {
+	if !h.modern && rpcMethod(data) == "initialize" {
 		if sessionID := resp.Header.Get("Mcp-Session-Id"); sessionID != "" {
 			h.headers.Set("Mcp-Session-Id", sessionID)
 		}
