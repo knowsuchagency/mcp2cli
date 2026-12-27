@@ -32,13 +32,11 @@ func swaggerStyle(p *apiObject) apiStyle {
 	if p.text("type") != "array" {
 		return apiStyle{"form", true}
 	}
-	switch p.text("collectionFormat") {
+	switch format := p.text("collectionFormat"); format {
 	case "multi":
 		return apiStyle{"form", true}
-	case "pipes":
-		return apiStyle{"pipeDelimited", false}
-	case "ssv":
-		return apiStyle{"spaceDelimited", false}
+	case "ssv", "tsv", "pipes":
+		return apiStyle{format, false}
 	default:
 		return apiStyle{"form", false}
 	}
@@ -63,11 +61,7 @@ func (c *apiCommand) addSwaggerParams(root *apiObject, op apiOperation) {
 			fields = append(fields, p)
 			hasFile = hasFile || p.text("type") == "file"
 		default:
-			var style apiStyle
-			if loc == "query" {
-				style = swaggerStyle(p)
-			}
-			c.addParam(p.text("name"), loc, p.text("description"), p.data["required"] == true, p, style)
+			c.addParam(p.text("name"), loc, p.text("description"), p.data["required"] == true, p, swaggerStyle(p))
 		}
 	}
 	if body != nil {
