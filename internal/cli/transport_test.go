@@ -143,3 +143,54 @@ func TestMCPHTTPRootsDuringCall(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPHTTPSlowTool(t *testing.T) {
+	for _, typ := range []string{"application/json", "text/event-stream"} {
+		t.Run(typ, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			const limit = 50 * time.Millisecond
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var msg struct {
+					ID     json.RawMessage
+					Method string
+				}
+				_ = json.NewDecoder(r.Body).Decode(&msg)
+				result := `{"protocolVersion":"2025-06-18"}`
+				switch msg.Method {
+				case "notifications/initialized":
+					w.WriteHeader(202)
+					return
+				case "tools/list":
+					<-r.Context().Done()
+					return
+				case "tools/call":
+					w.Header().Set("Content-Type", typ)
+					w.(http.Flusher).Flush()
+					time.Sleep(3 * limit)
+					result = `{"ok":true}`
+				default:
+					w.Header().Set("Content-Type", "application/json")
+				}
+				if msg.Method == "tools/call" && typ == "text/event-stream" {
+					fmt.Fprint(w, "data: ")
+				}
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`+"\n\n", msg.ID, result)
+			}))
+			defer server.Close()
+			c, err := connectMCP(ctx, options{endpoint: server.URL, transport: "streamable"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.close()
+			c.(*mcpConnection).mcpWire.(*mcpHTTP).client.Timeout = limit
+			var output struct{ OK bool }
+			if err := c.rpc(ctx, "tools/call", object{"name": "slow"}, &output); err != nil || !output.OK {
+				t.Errorf("call: %+v, %v", output, err)
+			}
+			if err := c.rpc(ctx, "tools/list", object{}, &output); err == nil || ctx.Err() != nil {
+				t.Errorf("listing has no time limit: %v", err)
+			}
+		})
+	}
+}
