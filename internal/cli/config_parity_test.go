@@ -13,7 +13,7 @@ import (
 func TestBakedConnectionOptions(t *testing.T) {
 	t.Setenv("MCP2CLI_CONFIG_DIR", t.TempDir())
 	for _, args := range [][]string{
-		{"--spec", "pets.json", "--base-url", "https://api.example.com", "--auth-header", "Authorization:env:TOKEN", "--cache-ttl", "7200"},
+		{"--spec", filepath.Join(t.TempDir(), "pets.json"), "--base-url", "https://api.example.com", "--auth-header", "Authorization:env:TOKEN", "--cache-ttl", "7200"},
 		{"--mcp-stdio", "npx @mcp/github", "--env", "GH_TOKEN=abc", "--cache-ttl", "3600"},
 		{"--mcp", "https://example.com", "--cache-ttl", "3600", "--transport", "sse", "--oauth", "--oauth-client-id", "env:CID", "--oauth-client-secret", "env:CSEC", "--oauth-scope", "read write"},
 	} {
