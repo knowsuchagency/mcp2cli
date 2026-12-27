@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -139,6 +140,81 @@ func TestMCPHTTPRootsDuringCall(t *testing.T) {
 			var output struct{ OK bool }
 			if err := c.rpc(ctx, "tools/call", object{}, &output); err != nil || !output.OK {
 				t.Fatalf("call: %+v, %v", output, err)
+			}
+		})
+	}
+}
+
+func TestMCPHTTPResumesEventStream(t *testing.T) {
+	const progress = `{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":1,"progress":1}}`
+	const result = `{"jsonrpc":"2.0","id":2,"result":{"ok":true}}`
+	for _, tc := range []struct {
+		name    string
+		post    string
+		abort   bool              // Break the connection of the POST instead of ending it.
+		resumed map[string]string // By Last-Event-ID. Anything else is refused.
+		want    []string          // The IDs asked for.
+		failure string
+	}{
+		{name: "closed after the first event", post: "id: a\nretry: 100\ndata:\n\n",
+			resumed: map[string]string{"a": "id: b\ndata: " + result + "\n\n"}, want: []string{"a"}},
+		{name: "closed again and again", post: "id: a\nretry: 100\ndata:\n\n",
+			resumed: map[string]string{"a": "id: b\ndata: " + progress + "\n\n", "b": "id: c\ndata:\n\n", "c": "data: " + result + "\n\n"}, want: []string{"a", "b", "c"}},
+		{name: "broken in the middle of an event", post: "id: a\nretry: 100\ndata:\n\nid: b\ndata: " + result[:20], abort: true,
+			resumed: map[string]string{"a": "id: b\ndata: " + result + "\n\n"}, want: []string{"a"}},
+		{name: "ended in the middle of an event", post: "id: a\nretry: 100\ndata:\n\nid: b\ndata: " + result[:20],
+			resumed: map[string]string{"a": "id: b\ndata: " + result + "\n\n"}, want: []string{"a"}},
+		{name: "refused", post: "id: a\nretry: 100\ndata:\n\n", want: []string{"a", "a", "a"}, failure: "cannot be resumed: HTTP 405"},
+		{name: "no event ID", post: "retry: 100\ndata: " + progress + "\n\n", failure: "missing matching JSON-RPC response"},
+		{name: "complete without an empty line", post: "id: a\ndata:\n\nid: b\ndata: " + result},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked []string
+			var ended time.Time
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var msg struct{ Method string }
+				_ = json.NewDecoder(r.Body).Decode(&msg)
+				switch {
+				case msg.Method == "initialize":
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Mcp-Session-Id", "s")
+					fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}`)
+				case msg.Method == "tools/call":
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprint(w, tc.post)
+					w.(http.Flusher).Flush()
+					ended = time.Now()
+					if tc.abort {
+						panic(http.ErrAbortHandler)
+					}
+				case r.Method == http.MethodGet:
+					if wait := time.Since(ended); wait < 100*time.Millisecond {
+						t.Errorf("reconnected after %v", wait)
+					}
+					ended = time.Now()
+					last := r.Header.Get("Last-Event-ID")
+					asked = append(asked, last)
+					if r.Header.Get("Mcp-Session-Id") != "s" || tc.resumed[last] == "" {
+						w.WriteHeader(http.StatusMethodNotAllowed)
+						return
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprint(w, tc.resumed[last])
+				}
+			}))
+			defer server.Close()
+			c, err := connectMCP(t.Context(), options{endpoint: server.URL, transport: "streamable"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.close()
+			var output struct{ OK bool }
+			err = c.rpc(t.Context(), "tools/call", object{"name": "slow"}, &output)
+			if tc.failure == "" && (err != nil || !output.OK) || tc.failure != "" && (err == nil || !strings.Contains(err.Error(), tc.failure)) {
+				t.Errorf("call: %+v, %v", output, err)
+			}
+			if !slices.Equal(asked, tc.want) {
+				t.Errorf("resumed after %q, want %q", asked, tc.want)
 			}
 		})
 	}

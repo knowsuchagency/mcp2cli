@@ -32,7 +32,9 @@ data: {"jsonrpc":"2.0",
 data: "id":3,"result":{"ok":true}}
 
 `
-	result, err := streamResult(strings.NewReader(stream), 3)
+	result, err := streamResult(strings.NewReader(stream), 3, &mcpCursor{}, func(data []byte) (*mcpMessage, error) {
+		return (&mcpCallbacks{}).receive(t.Context(), data)
+	})
 	if err != nil || string(result) != `{"ok":true}` {
 		t.Fatalf("result %s, error %v", result, err)
 	}
