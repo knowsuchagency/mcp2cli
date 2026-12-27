@@ -70,6 +70,27 @@ func TestAliasReservesExistingSuffix(t *testing.T) {
 	}
 }
 
+// A call and --schema must agree on which tool a spelling names.
+func TestExactWireNameKeepsItsAlias(t *testing.T) {
+	want := map[string]string{"get-report": "get-report", "get-report-2": "get-report-2", "GetReport": "get-report-3"}
+	for _, names := range [][]string{
+		{"GetReport", "get-report", "get-report-2"}, {"GetReport", "get-report-2", "get-report"},
+		{"get-report", "GetReport", "get-report-2"}, {"get-report", "get-report-2", "GetReport"},
+		{"get-report-2", "GetReport", "get-report"}, {"get-report-2", "get-report", "GetReport"},
+	} {
+		tools := make([]tool, len(names))
+		for i, name := range names {
+			tools[i] = tool{Name: name, alias: kebab(name)}
+		}
+		assignAliases(tools)
+		for _, got := range tools {
+			if got.alias != want[got.Name] {
+				t.Errorf("%v: %s has alias %s, want %s", names, got.Name, got.alias, want[got.Name])
+			}
+		}
+	}
+}
+
 func TestNumberEnumComparesByValue(t *testing.T) {
 	tool := tool{InputSchema: json.RawMessage(`{"properties":{"ratio":{"type":"number","enum":[0.5,1.0]}}}`)}
 	params, err := tool.parameters()
