@@ -428,6 +428,55 @@ def test_list_items_are_checked(tmp_path, flag, value, message):
     assert f"argument {flag}: invalid choice: {message}" in result.stderr
 
 
+CONST_CHOICES = {
+    "type": "object",
+    "properties": {
+        "kind": {"type": "string", "const": "cat"},
+        "legs": {"const": 4},
+        "size": {"oneOf": [{"const": "S", "title": "Small"}, {"const": "L", "title": "Large"}]},
+        "level": {"anyOf": [{"type": "integer", "const": 1}, {"type": "string", "enum": ["auto"]}, {"type": "null"}]},
+        "coats": {"type": "array", "items": {"const": "tabby"}},
+        "note": {"anyOf": [{"const": "none"}, {"type": "string"}]},
+    },
+}
+
+
+def test_constants_are_choices(tmp_path):
+    spec = _spec("http://unused", CONST_CHOICES)
+    spec["paths"]["/pets"]["post"]["parameters"] = [
+        {"name": "v", "in": "query", "schema": {"type": "string", "const": "2"}},
+    ]
+    assert {name: p.get("choices") for name, p in _params(tmp_path, spec).items()} == {
+        "v": ["2"], "kind": ["cat"], "legs": [4], "size": ["S", "L"], "level": [1, "auto"], "coats": ["tabby"],
+        "note": None,
+    }
+
+
+@pytest.mark.parametrize("argv,body", [
+    (["--kind", "cat", "--legs", "4", "--size", "L"], {"kind": "cat", "legs": 4, "size": "L"}),
+    (["--level", "1", "--coats", "tabby,tabby"], {"level": 1, "coats": ["tabby", "tabby"]}),
+    (["--level", "auto", "--note", "any"], {"level": "auto", "note": "any"}),
+    (["--level", "null"], {"level": None}),
+])
+def test_constants_are_accepted(tmp_path, body_endpoint, argv, body):
+    result = _run(tmp_path, _spec(body_endpoint, CONST_CHOICES), "create-pet", *argv)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["body"] == body
+
+
+@pytest.mark.parametrize("flag,value,message", [
+    ("--kind", "dog", "dog (choose from cat)"),
+    ("--legs", "3", "3 (choose from 4)"),
+    ("--size", "M", "M (choose from S, L)"),
+    ("--level", "2", "2 (choose from 1, auto)"),
+    ("--coats", "tabby,plain", "plain (choose from tabby)"),
+])
+def test_other_values_than_the_constants_are_refused(tmp_path, flag, value, message):
+    result = _run(tmp_path, _spec("http://unused", CONST_CHOICES), "create-pet", flag, value)
+    assert result.returncode != 0
+    assert f"argument {flag}: invalid choice: {message}" in result.stderr
+
+
 def test_nullable_body_flags_are_marked(tmp_path):
     spec = _spec("http://unused", NULLABLE_BODY)
     params = _params(tmp_path, spec)
