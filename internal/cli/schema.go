@@ -120,7 +120,15 @@ func assignAliases(tools []tool) {
 		if len(ids) < 2 {
 			continue
 		}
-		sort.SliceStable(ids, func(i, j int) bool { return tools[ids[i]].Name < tools[ids[j]].Name })
+		// A tool whose wire name is the alias keeps it, so that --schema and a
+		// call of that spelling reach the same tool.
+		sort.SliceStable(ids, func(i, j int) bool {
+			a, b := tools[ids[i]].Name, tools[ids[j]].Name
+			if (a == name) != (b == name) {
+				return a == name
+			}
+			return a < b
+		})
 		n := 2
 		for _, idx := range ids[1:] {
 			for {
