@@ -83,6 +83,9 @@ func expandBaked(args []string) ([]string, object, error) {
 	}
 	add("transport", "auto")
 	add("protocol", "auto")
+	if cfg["no_strict_choices"] == true {
+		argv = append(argv, "--no-strict-choices")
+	}
 	if cfg["oauth"] == true {
 		argv = append(argv, "--oauth")
 	}
@@ -357,6 +360,11 @@ func registerBakeFlags(fs *flag.FlagSet, cfg object, create bool, force *bool) {
 			return nil
 		})
 	}
+	fs.BoolFunc("no-strict-choices", "Send values that are not among a flag's listed choices", func(value string) error {
+		enabled, err := strconv.ParseBool(value)
+		cfg["no_strict_choices"] = enabled
+		return err
+	})
 	if !create {
 		return
 	}

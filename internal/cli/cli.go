@@ -30,7 +30,7 @@ type options struct {
 	top, ttl, head                                                                            int
 	list, compact, verbose, json, pretty, raw                                                 bool
 	refresh, toon, sessionList, listResources, listTemplates, listPrompts, oauth, oauthManual bool
-	showHelp, showVersion                                                                     bool
+	showHelp, showVersion, noStrictChoices                                                    bool
 	baked                                                                                     object
 }
 
@@ -83,6 +83,7 @@ func (o *options) flags() *flag.FlagSet {
 	fs.StringVar(&o.cacheKey, "cache-key", "", "Custom cache key")
 	fs.IntVar(&o.ttl, "cache-ttl", 3600, "Cache lifetime in seconds")
 	fs.BoolVar(&o.refresh, "refresh", false, "Ignore cached discovery data")
+	fs.BoolVar(&o.noStrictChoices, "no-strict-choices", false, "Send values that are not among a flag's listed choices")
 	fs.BoolVar(&o.list, "list", false, "List available commands")
 	fs.StringVar(&o.search, "search", "", "Filter names and descriptions, ignoring case")
 	fs.StringVar(&o.order, "sort", "", "usage, recent, default or alpha")
@@ -389,6 +390,9 @@ func runMCP(o options, args []string) error {
 	if slices.Contains(flags, "--help") || slices.Contains(flags, "-h") {
 		o.help(t, params, jsonBodyHelp(len(params) > 0))
 		return nil
+	}
+	if o.noStrictChoices {
+		allowUnlisted(params)
 	}
 	values, err := arguments(params, flags)
 	if err != nil {

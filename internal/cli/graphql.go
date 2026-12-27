@@ -508,6 +508,9 @@ func runGraphQL(o options, args []string) error {
 		for i := range params {
 			params[i].Required = false
 		}
+		if o.noStrictChoices {
+			allowUnlisted(params)
+		}
 		variables, err := arguments(params, flags)
 		if err != nil {
 			return err

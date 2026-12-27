@@ -152,6 +152,9 @@ func apiRawBody(req *http.Request) error {
 }
 
 func (c apiCommand) execute(o options, base string, args []string) error {
+	if o.noStrictChoices {
+		allowUnlisted(c.params)
+	}
 	in, err := c.parse(args)
 	if err != nil {
 		return err
