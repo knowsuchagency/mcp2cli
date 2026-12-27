@@ -295,7 +295,9 @@ func apiKind(s *apiObject) string {
 	if len(kinds) == 0 {
 		return ""
 	}
-	if len(types) > 0 {
+	if types["array"] || types["object"] || types["other"] {
+		kinds = append(kinds, "json")
+	} else if len(types) > 0 {
 		kinds = append(kinds, "str")
 	}
 	return strings.Join(kinds, "|")

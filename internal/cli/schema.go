@@ -222,8 +222,7 @@ func kindOf(s object) string {
 	}
 	for _, key := range []string{"anyOf", "oneOf"} {
 		branches, _ := s[key].([]any)
-		var numeric string
-		other := false
+		var numeric, other string
 		for _, v := range branches {
 			b, _ := v.(object)
 			switch b["type"] {
@@ -234,15 +233,17 @@ func kindOf(s object) string {
 			case "number":
 				numeric = "number"
 			case "null":
+			case "string", "boolean":
+				if other == "" {
+					other = "|str"
+				}
 			default:
-				other = true
+				// An array, an object or a reference, whose values are JSON.
+				other = "|json"
 			}
 		}
 		if numeric != "" {
-			if other {
-				return numeric + "|str"
-			}
-			return numeric
+			return numeric + other
 		}
 	}
 	if c, ok := s["const"]; ok {
@@ -381,9 +382,9 @@ func (t tool) parameters() ([]parameter, error) {
 			p.Description = key
 		}
 		switch p.kind {
-		case "integer", "integer|str":
+		case "integer", "integer|str", "integer|json":
 			p.Type = "int" + strings.TrimPrefix(p.kind, "integer")
-		case "number", "number|str":
+		case "number", "number|str", "number|json":
 			p.Type = "float" + strings.TrimPrefix(p.kind, "number")
 		case "boolean":
 			p.Type = "boolean"
@@ -427,13 +428,16 @@ func propertyOrder(raw json.RawMessage, props object) []string {
 
 func coerce(value, kind, item string) (any, error) {
 	switch kind {
-	case "integer", "number", "integer|str", "number|str":
+	case "integer", "number", "integer|str", "number|str", "integer|json", "number|json":
 		var n json.Number
 		if !strings.HasPrefix(value, "\"") && decode([]byte(value), &n) == nil && n != "" && (!strings.HasPrefix(kind, "integer") || !strings.ContainsAny(n.String(), ".eE")) {
 			return n, nil
 		}
 		if strings.HasSuffix(kind, "|str") {
 			return value, nil
+		}
+		if strings.HasSuffix(kind, "|json") {
+			return coerce(value, "", "")
 		}
 		return nil, fmt.Errorf("expected %s", kind)
 	case "boolean":

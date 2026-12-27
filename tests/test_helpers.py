@@ -331,3 +331,23 @@ def test_openapi_nullable_and_schemaless_inputs(tmp_path, petstore_server):
     with urlopen(Request(f"{petstore_server}/api/v1/pets/{pet_id}", method="DELETE"), timeout=5):
         pass
     assert pet == {"tags": ["a", "b"], "count": 42, "metadata": {"k": 1}, "args": {"k": 2}, "$ref": "literal"}
+
+
+def test_a_number_or_json_flag_sends_json(schema_server):
+    integer = {"type": "integer"}
+    string = {"type": "string"}
+    integers = {"type": "array", "items": integer}
+    source = schema_server("probe", properties={
+        "ids": {"anyOf": [integer, integers]},
+        "size": {"oneOf": [{"type": "number"}, {"type": "object"}, {"type": "null"}]},
+        "limit": {"anyOf": [integer, {"$ref": "#/$defs/Range"}]},
+        "key": {"anyOf": [integer, string, integers]},
+        "text": {"anyOf": [integer, string]},
+    }, defs={"Range": {"type": "object"}})
+    result = run(*source, "probe", "--ids", "[1,2]", "--size", '{"w":1.5}', "--limit", '{"max":5}',
+                 "--key", "[3]", "--text", "[4]")
+    assert json.loads(result.stdout) == {
+        "ids": [1, 2], "size": {"w": 1.5}, "limit": {"max": 5}, "key": [3], "text": "[4]",
+    }
+    result = run(*source, "probe", "--ids", "7", "--size", "2.5", "--limit", "5", "--key", "abc")
+    assert json.loads(result.stdout) == {"ids": 7, "size": 2.5, "limit": 5, "key": "abc"}
