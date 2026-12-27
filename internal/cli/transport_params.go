@@ -111,6 +111,24 @@ func isHeaderType(value any) bool {
 	return primitive == 1
 }
 
+func (c *mcpConnection) sendsParamHeaders() bool {
+	_, ok := c.mcpWire.(*mcpHTTP)
+	return ok && c.modern
+}
+
+// recordTool remembers the annotations of one tool, or fails if they are invalid.
+func (c *mcpConnection) recordTool(t tool) error {
+	headers, err := paramHeaders(t.InputSchema)
+	if err != nil {
+		return err
+	}
+	if c.params == nil {
+		c.params = map[string][]paramHeader{}
+	}
+	c.params[t.Name] = headers
+	return nil
+}
+
 // recordParamHeaders remembers the annotations in a tools/list page and drops
 // the tools whose annotations are invalid.
 func (c *mcpConnection) recordParamHeaders(result json.RawMessage) json.RawMessage {
@@ -123,15 +141,10 @@ func (c *mcpConnection) recordParamHeaders(result json.RawMessage) json.RawMessa
 	for _, raw := range tools {
 		var t tool
 		if json.Unmarshal(raw, &t) == nil {
-			headers, err := paramHeaders(t.InputSchema)
-			if err != nil {
+			if err := c.recordTool(t); err != nil {
 				fmt.Fprintln(os.Stderr, "Warning:", termSafe(fmt.Sprintf("ignoring tool %q: %v", t.Name, err)))
 				continue
 			}
-			if c.params == nil {
-				c.params = map[string][]paramHeader{}
-			}
-			c.params[t.Name] = headers
 		}
 		kept = append(kept, raw)
 	}

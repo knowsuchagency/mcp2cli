@@ -81,3 +81,33 @@ func TestParamHeadersSentAndRetried(t *testing.T) {
 		t.Fatalf("headers not sent first time: %v %v", methods, err)
 	}
 }
+
+func TestParamHeadersOfCachedTools(t *testing.T) {
+	t.Setenv("MCP2CLI_CACHE_DIR", t.TempDir())
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var msg struct {
+			ID     int
+			Method string
+		}
+		json.NewDecoder(r.Body).Decode(&msg)
+		requests = append(requests, strings.TrimSpace(msg.Method+" "+r.Header.Get("Mcp-Param-Region")))
+		reply := object{"jsonrpc": "2.0", "id": msg.ID, "result": object{"content": []any{}}}
+		if msg.Method == "tools/list" {
+			reply["result"] = object{"tools": []object{
+				{"name": "q", "inputSchema": object{"properties": object{"region": object{"type": "string", "x-mcp-header": "Region"}}}},
+			}}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(reply)
+	}))
+	defer server.Close()
+	for _, args := range [][]string{{"--list"}, {"q", "--region", "eu"}} {
+		if err := run(append([]string{"--mcp", server.URL, "--protocol", modernProtocol}, args...)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{"tools/list", "tools/call eu"}; !slices.Equal(requests, want) {
+		t.Fatalf("requests %q, want %q", requests, want)
+	}
+}

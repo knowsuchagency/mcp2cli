@@ -401,6 +401,12 @@ func runMCP(o options, args []string) error {
 	if err := connect(); err != nil {
 		return err
 	}
+	// A new connection doesn't know the tools of a cached list.
+	if m, ok := c.(*mcpConnection); ok && m.sendsParamHeaders() {
+		if err := m.recordTool(t); err != nil {
+			return fmt.Errorf("cannot call tool %q: %w", t.Name, err)
+		}
+	}
 	var result object
 	if err := c.rpc(ctx, "tools/call", object{"name": t.Name, "arguments": values}, &result); err != nil {
 		return err
