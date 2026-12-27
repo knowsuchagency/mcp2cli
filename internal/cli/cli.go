@@ -28,7 +28,7 @@ type options struct {
 	noninteractive                                                                            bool
 	auth, env, roots, promptArgs, original                                                    []string
 	top, ttl, head                                                                            int
-	list, compact, verbose, json, pretty, raw                                                 bool
+	list, compact, verbose, json, pretty, raw, dryRun                                         bool
 	refresh, toon, sessionList, listResources, listTemplates, listPrompts, oauth, oauthManual bool
 	showHelp, showVersion, noStrictChoices                                                    bool
 	baked                                                                                     object
@@ -88,6 +88,7 @@ func (o *options) flags() *flag.FlagSet {
 	fs.StringVar(&o.search, "search", "", "Filter names and descriptions, ignoring case")
 	fs.StringVar(&o.order, "sort", "", "usage, recent, default or alpha")
 	fs.StringVar(&o.schema, "schema", "", "Print raw MCP definition of `TOOL`")
+	fs.BoolVar(&o.dryRun, "dry-run", false, "Print the request a command would send, without sending it")
 	fs.IntVar(&o.top, "top", math.MaxInt, "Show only the first `N` commands")
 	fs.IntVar(&o.head, "head", math.MaxInt, "Limit arrays to `N` records")
 	fs.BoolVar(&o.compact, "compact", false, "Show only command names")
@@ -150,6 +151,10 @@ func parseOptions(args []string) (options, []string, error) {
 	}
 	if o.schema != "" && o.endpoint == "" && o.stdio == "" && o.sessionName == "" {
 		return o, nil, errors.New("--schema is only supported for MCP sources (--mcp, --mcp-stdio, or --session)")
+	}
+	if o.dryRun && (o.authAction != "" || o.sessionList || o.sessionStart != "" || o.sessionStop != "" ||
+		o.listResources || o.listTemplates || o.readResource != "" || o.listPrompts || o.getPrompt != "" || o.complete != "") {
+		return o, nil, usageError("--dry-run only applies to calling a command")
 	}
 	if !slices.Contains([]string{"auto", "streamable", "sse"}, o.transport) {
 		return o, nil, usageError("invalid --transport: choose auto, streamable or sse")
@@ -397,6 +402,9 @@ func runMCP(o options, args []string) error {
 	values, err := arguments(params, flags)
 	if err != nil {
 		return err
+	}
+	if o.dryRun {
+		return o.showToolCall(t.Name, values)
 	}
 	if err := connect(); err != nil {
 		return err

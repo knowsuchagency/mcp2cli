@@ -614,7 +614,7 @@ func runOpenAPI(o options, args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := cmd.execute(o, base, args[1:]); err != nil {
+		if err := cmd.execute(o, base, args[1:]); err != nil || o.dryRun {
 			return err
 		}
 		o.record(cmd.name)

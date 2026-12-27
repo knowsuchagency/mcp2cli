@@ -480,6 +480,32 @@ mcp2cli --graphql https://api.example.com/graphql --json users
 non-JSON), so it always wins — that is what makes it a reliable "force JSON" switch.
 Indentation follows the usual rule: pretty on a TTY or with `--pretty`, compact when piped.
 
+### Preview a request (`--dry-run`)
+
+`--dry-run`, given before the command, prints the request the command would send
+and stops there. Use it to check a call that changes something, or to see how
+flags turn into a request.
+
+```bash
+mcp2cli --spec ./openapi.json --dry-run create-pet --name Fido --tag dog
+# {"method":"POST","url":"https://api.example.com/pets","headers":{"Content-Type":"application/json"},"body":{"name":"Fido","tag":"dog"}}
+
+# GraphQL: the generated query and its variables
+mcp2cli --graphql https://api.example.com/graphql --dry-run users --limit 10
+
+# MCP: the tools/call request
+mcp2cli --mcp https://mcp.example.com/mcp --dry-run search --query "test"
+# {"method":"tools/call","params":{"name":"search","arguments":{"query":"test"}}}
+```
+
+A JSON body is shown as JSON, a multipart form as a list of its parts (a file by
+its name and size), other text as it is, and anything else only by its
+`bodySize`. `--auth-header` values appear as `bake show` prints them, and an
+OAuth token is not shown. The spec, schema or tool list is still loaded.
+
+A `--dry-run` after the command name belongs to the command, such as an API's
+own `dryRun` parameter.
+
 ### Output control
 
 ```bash
@@ -556,6 +582,7 @@ Options:
   --search PATTERN        Search tools by name or description (implies --list)
   --schema TOOL           Print one MCP tool's raw definition (inputSchema,
                           outputSchema, annotations) with wire names preserved
+  --dry-run               Print the request a command would send, without sending it
   --sort MODE             Sort --list output: usage|recent|alpha|default
   --top N                 Show only the top N tools in --list output
   --compact               Space-separated tool names only, no descriptions

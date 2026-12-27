@@ -89,6 +89,7 @@ Options:
   --search PATTERN        Search tools by name or description (implies --list)
   --schema TOOL           Print one MCP tool's raw definition (inputSchema,
                           outputSchema, annotations); wire names preserved
+  --dry-run               Print the request a command would send, without sending it
   --fields FIELDS         Override GraphQL selection set (e.g. "id name email")
   --pretty                Pretty-print JSON output
   --raw                   Print raw response body
@@ -235,6 +236,24 @@ the global `--schema TOOL` form for it.
 
 Output is the server's own `tools/list` entry — `inputSchema`, `outputSchema`,
 `annotations`, and property names such as `fooBar` are never renamed.
+
+### Checking a request before sending it (`--dry-run`)
+
+Before a call that changes data, or when unsure how flags map to the request, put
+`--dry-run` before the command. It prints the request as JSON and sends nothing.
+
+```bash
+mcp2cli --spec ./spec.json --dry-run delete-pet --pet-id 7
+# {"method":"DELETE","url":"https://api.example.com/pets/7","headers":{}}
+mcp2cli --graphql https://api.example.com/graphql --dry-run create-user --name "Alice"
+# prints the POST with the generated query document and its variables
+mcp2cli --mcp https://mcp.example.com/sse --dry-run create-task --title "Fix bug"
+# {"method":"tools/call","params":{"name":"create_task","arguments":{"title":"Fix bug"}}}
+```
+
+Literal `--auth-header` values are masked (`env:`/`file:` references are shown as
+given), and an OAuth token is not shown. Discovery (the spec, schema or tool list)
+still happens. A `--dry-run` after the command name is the command's own flag.
 
 ### JSON request body (`--req-json` / `--stdin`)
 
