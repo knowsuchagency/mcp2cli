@@ -123,14 +123,15 @@ func (s oauthStore) save(name string, value any) error {
 }
 
 type oauthClientInfo struct {
-	ID        string   `json:"client_id,omitempty"`
-	Secret    string   `json:"client_secret,omitempty"`
-	Name      string   `json:"client_name,omitempty"`
-	Method    string   `json:"token_endpoint_auth_method,omitempty"`
-	Redirects []string `json:"redirect_uris"`
-	Grants    []string `json:"grant_types"`
-	Responses []string `json:"response_types"`
-	Scope     string   `json:"scope,omitempty"`
+	ID          string   `json:"client_id,omitempty"`
+	Secret      string   `json:"client_secret,omitempty"`
+	Name        string   `json:"client_name,omitempty"`
+	Application string   `json:"application_type,omitempty"`
+	Method      string   `json:"token_endpoint_auth_method,omitempty"`
+	Redirects   []string `json:"redirect_uris"`
+	Grants      []string `json:"grant_types"`
+	Responses   []string `json:"response_types"`
+	Scope       string   `json:"scope,omitempty"`
 }
 
 type oauthTokens struct {
