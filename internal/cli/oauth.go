@@ -270,7 +270,9 @@ func (a *oauthRoundTripper) register(ctx context.Context, redirect, scope string
 	if name == "" {
 		name = "mcp2cli"
 	}
-	c := oauthClientInfo{Name: name, Scope: scope, Redirects: []string{redirect}, Grants: []string{"authorization_code", "refresh_token"}, Responses: []string{"code"}}
+	// Without a type, an OpenID Connect server assumes a web application, and may
+	// refuse a loopback redirect URI for it.
+	c := oauthClientInfo{Name: name, Application: "native", Scope: scope, Redirects: []string{redirect}, Grants: []string{"authorization_code", "refresh_token"}, Responses: []string{"code"}}
 	data, err := json.Marshal(c)
 	if err != nil {
 		return err

@@ -56,7 +56,7 @@ func TestOAuthDiscoveryPKCEAndRestart(t *testing.T) {
 			fmt.Fprintf(w, `{"issuer":%q,"authorization_endpoint":"%s/authorize","token_endpoint":"%s/token","registration_endpoint":"%s/register","authorization_response_iss_parameter_supported":true,"response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}`, issuer, issuer, issuer, issuer)
 		case "/tenant/register":
 			var c oauthClientInfo
-			if json.NewDecoder(r.Body).Decode(&c) != nil || c.Name != "custom" || c.Scope != "read write" || len(c.Redirects) != 1 {
+			if json.NewDecoder(r.Body).Decode(&c) != nil || c.Name != "custom" || c.Application != "native" || c.Scope != "read write" || len(c.Redirects) != 1 {
 				t.Errorf("bad DCR metadata: %#v", c)
 				http.Error(w, "invalid", 400)
 				return
