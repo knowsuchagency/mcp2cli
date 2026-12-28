@@ -11,6 +11,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -187,7 +188,7 @@ func (h *mcpHTTP) exchange(ctx context.Context, data []byte, id int) (json.RawMe
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { resp.Body.Close() }()
 	if !h.modern && rpcMethod(data) == "initialize" {
 		if sessionID := resp.Header.Get("Mcp-Session-Id"); sessionID != "" {
 			h.headers.Set("Mcp-Session-Id", sessionID)
@@ -196,9 +197,22 @@ func (h *mcpHTTP) exchange(ctx context.Context, data []byte, id int) (json.RawMe
 	typ, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	switch typ {
 	case "text/event-stream":
-		return streamResult(resp.Body, id, func(data []byte) (*mcpMessage, error) {
-			return h.callbacks.receive(ctx, data)
-		})
+		last := mcpCursor{retry: time.Second}
+		for {
+			result, err := streamResult(resp.Body, id, &last, func(data []byte) (*mcpMessage, error) {
+				return h.callbacks.receive(ctx, data)
+			})
+			if result != nil || err != nil && !errors.Is(err, errStreamRead) || last.id == "" || h.modern {
+				return result, err
+			}
+			// The request is still running. Pick up its stream where it ended.
+			resp.Body.Close()
+			next, err := h.resume(ctx, last)
+			if err != nil {
+				return nil, fmt.Errorf("the event stream ended early and cannot be resumed: %w", err)
+			}
+			resp = next
+		}
 	case "application/json":
 		body, err := readBounded(resp.Body)
 		if err != nil {
@@ -211,6 +225,35 @@ func (h *mcpHTTP) exchange(ctx context.Context, data []byte, id int) (json.RawMe
 		return msg.resultFor(id)
 	default:
 		return nil, errors.New("expected JSON or event stream")
+	}
+}
+
+// resume reopens an event stream after the last event that arrived. Before MCP
+// 2026-07-28 a server can close the connection of a long request, to have the
+// client ask for the response again later.
+func (h *mcpHTTP) resume(ctx context.Context, last mcpCursor) (*http.Response, error) {
+	stream := *h
+	stream.headers = h.headers.Clone()
+	stream.headers.Set("Last-Event-Id", last.id)
+	for attempt := 1; ; attempt++ {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(last.retry):
+		}
+		resp, err := stream.request(ctx, http.MethodGet, nil)
+		if err == nil {
+			typ, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+			if typ == "text/event-stream" {
+				return resp, nil
+			}
+			resp.Body.Close()
+			err = errors.New("expected an event stream")
+		}
+		var failure *oauthFailure
+		if attempt == 3 || errors.As(err, &failure) {
+			return nil, err
+		}
 	}
 }
 
@@ -277,24 +320,35 @@ func (h *mcpHTTP) openLegacy() error {
 	return nil
 }
 
+// mcpCursor is the place in an event stream from which it can be resumed.
+type mcpCursor struct {
+	id    string        // Of the last complete event, if the server sends IDs.
+	retry time.Duration // How long to wait before reconnecting.
+}
+
 type mcpEvents struct {
 	scan *bufio.Scanner
 	data []byte
+	last *mcpCursor
 }
 
 func newMCPEvents(r io.Reader) *mcpEvents {
 	s := bufio.NewScanner(r)
 	s.Buffer(nil, maxBytes)
-	return &mcpEvents{scan: s}
+	return &mcpEvents{scan: s, last: &mcpCursor{}}
 }
+
+var errStreamRead = errors.New("event stream read failed")
 
 // Bound each event, not the cumulative length of a session's GET stream.
 func (e *mcpEvents) next() (string, []byte, error) {
 	var name string
+	id := e.last.id
 	e.data = e.data[:0]
 	for e.scan.Scan() {
 		line := e.scan.Bytes()
 		if len(line) == 0 {
+			e.last.id = id
 			if len(bytes.TrimSpace(e.data)) > 0 {
 				return name, e.data, nil
 			}
@@ -313,27 +367,33 @@ func (e *mcpEvents) next() (string, []byte, error) {
 			}
 			e.data = append(e.data, value...)
 			e.data = append(e.data, '\n')
+		case "id":
+			id = string(value)
+		case "retry":
+			if ms, err := strconv.ParseUint(string(value), 10, 31); err == nil {
+				e.last.retry = max(time.Duration(ms)*time.Millisecond, 100*time.Millisecond)
+			}
 		}
 	}
-	if e.scan.Err() != nil {
-		return "", nil, errors.New("event stream read failed or exceeded size limit")
+	if errors.Is(e.scan.Err(), bufio.ErrTooLong) {
+		return "", nil, errors.New("event exceeded size limit")
 	}
-	if len(bytes.TrimSpace(e.data)) > 0 {
+	if e.scan.Err() != nil {
+		return "", nil, errStreamRead
+	}
+	// The last event can lack its empty line. If it is cut off, a server that
+	// sends IDs has it again.
+	if len(bytes.TrimSpace(e.data)) > 0 && (e.last.id == "" || json.Valid(e.data)) {
 		return name, e.data, nil
 	}
 	return "", nil, io.EOF
 }
 
 // Stop at the matching event: the server may leave the stream open indefinitely.
-func streamResult(r io.Reader, id int, handlers ...func([]byte) (*mcpMessage, error)) (json.RawMessage, error) {
-	receive := func(data []byte) (*mcpMessage, error) {
-		return (&mcpCallbacks{}).receive(context.Background(), data)
-	}
-	if len(handlers) != 0 {
-		receive = handlers[0]
-	}
+func streamResult(r io.Reader, id int, last *mcpCursor, receive func([]byte) (*mcpMessage, error)) (json.RawMessage, error) {
 	limited := &io.LimitedReader{R: r, N: maxBytes + 1}
 	events := newMCPEvents(limited)
+	events.last = last
 	for {
 		_, data, err := events.next()
 		if limited.N == 0 {
