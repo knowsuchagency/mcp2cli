@@ -113,7 +113,7 @@ func (h *mcpHTTP) request(ctx context.Context, method string, data []byte) (*htt
 				return nil, fmt.Errorf("HTTP %d: %w", resp.StatusCode, msg.Error)
 			}
 		}
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, errors.New(withRedirect(fmt.Sprintf("HTTP %d", resp.StatusCode), resp))
 	}
 	return resp, nil
 }

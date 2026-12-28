@@ -236,7 +236,7 @@ func loadAPISpec(o options) (*apiObject, error) {
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			resp.Body.Close()
-			return nil, fmt.Errorf("loading spec: HTTP %s", resp.Status)
+			return nil, errors.New(withRedirect("loading spec: HTTP "+resp.Status, resp))
 		}
 		r = resp.Body
 	} else {
