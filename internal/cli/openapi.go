@@ -238,20 +238,27 @@ func apiAllowsNull(s *apiObject, seen map[*apiObject]bool) bool {
 func apiKind(s *apiObject) string {
 	if types := s.array("type"); types != nil {
 		var concrete string
+		several := false
 		for _, v := range types {
 			if t, ok := v.(string); ok && t != "null" {
 				if concrete != "" {
-					return ""
+					several = true
 				}
 				concrete = t
 			}
 		}
-		return concrete
+		if !several {
+			return concrete
+		}
+		// Text satisfies a list with a string in it. Any other is read like an anyOf.
+		if slices.Contains(types, any("string")) {
+			return ""
+		}
 	}
 	if s.text("type") != "" || len(s.array("enum")) > 0 {
 		return kindOf(s.data)
 	}
-	if s.data["anyOf"] == nil && s.data["oneOf"] == nil {
+	if s.array("type") == nil && s.data["anyOf"] == nil && s.data["oneOf"] == nil {
 		return ""
 	}
 	types := map[string]bool{}
@@ -297,8 +304,10 @@ func apiKind(s *apiObject) string {
 	}
 	if types["array"] || types["object"] || types["other"] {
 		kinds = append(kinds, "json")
-	} else if len(types) > 0 {
+	} else if types["string"] {
 		kinds = append(kinds, "str")
+	} else if types["boolean"] {
+		kinds = append(kinds, "bool")
 	}
 	return strings.Join(kinds, "|")
 }
