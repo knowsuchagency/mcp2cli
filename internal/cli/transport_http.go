@@ -184,11 +184,12 @@ func (h *mcpHTTP) exchange(ctx context.Context, data []byte, id int) (json.RawMe
 	if id == 0 {
 		return nil, h.postOnly(ctx, data)
 	}
+	start := time.Now()
 	resp, err := h.request(ctx, http.MethodPost, data)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { resp.Body.Close() }()
+	defer resp.Body.Close()
 	if !h.modern && rpcMethod(data) == "initialize" {
 		if sessionID := resp.Header.Get("Mcp-Session-Id"); sessionID != "" {
 			h.headers.Set("Mcp-Session-Id", sessionID)
@@ -197,22 +198,7 @@ func (h *mcpHTTP) exchange(ctx context.Context, data []byte, id int) (json.RawMe
 	typ, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	switch typ {
 	case "text/event-stream":
-		last := mcpCursor{retry: time.Second}
-		for {
-			result, err := streamResult(resp.Body, id, &last, func(data []byte) (*mcpMessage, error) {
-				return h.callbacks.receive(ctx, data)
-			})
-			if result != nil || err != nil && !errors.Is(err, errStreamRead) || last.id == "" || h.modern {
-				return result, err
-			}
-			// The request is still running. Pick up its stream where it ended.
-			resp.Body.Close()
-			next, err := h.resume(ctx, last)
-			if err != nil {
-				return nil, fmt.Errorf("the event stream ended early and cannot be resumed: %w", err)
-			}
-			resp = next
-		}
+		return h.follow(ctx, resp, id, start, rpcMethod(data) == "tools/call")
 	case "application/json":
 		body, err := readBounded(resp.Body)
 		if err != nil {
@@ -225,6 +211,55 @@ func (h *mcpHTTP) exchange(ctx context.Context, data []byte, id int) (json.RawMe
 		return msg.resultFor(id)
 	default:
 		return nil, errors.New("expected JSON or event stream")
+	}
+}
+
+// A resumed stream that ends this soon, with no new event, has brought nothing.
+// One that stayed open longer may have been cut off while the server was quiet.
+var mcpEmptyStream = 5 * time.Second
+
+// follow reads the event stream of a request until its response arrives,
+// resuming the stream when it ends before that.
+func (h *mcpHTTP) follow(ctx context.Context, resp *http.Response, id int, start time.Time, toolCall bool) (json.RawMessage, error) {
+	defer func() { resp.Body.Close() }()
+	// Resuming must not lift the time limit of a request. Only a tool may take
+	// as long as it needs.
+	resumeCtx := ctx
+	if !toolCall && h.client.Timeout > 0 {
+		var cancel context.CancelFunc
+		resumeCtx, cancel = context.WithDeadline(ctx, start.Add(h.client.Timeout))
+		defer cancel()
+	}
+	last := mcpCursor{retry: time.Second}
+	for resumed, empty := false, 0; ; resumed = true {
+		before, opened := last.id, time.Now()
+		result, err := streamResult(resp.Body, id, &last, func(data []byte) (*mcpMessage, error) {
+			return h.callbacks.receive(ctx, data)
+		})
+		if result != nil || err != nil && !errors.Is(err, errStreamRead) || last.id == "" || h.modern {
+			return result, err
+		}
+		if resumeCtx.Err() != nil {
+			return nil, errors.New("request timed out")
+		}
+		if resumed && last.id == before && time.Since(opened) < mcpEmptyStream {
+			empty++
+		} else {
+			empty = 0
+		}
+		if empty == 5 {
+			return nil, errors.New("the event stream keeps ending without a response")
+		}
+		// The request is still running. Pick up its stream where it ended.
+		resp.Body.Close()
+		next, err := h.resume(resumeCtx, last)
+		if err != nil {
+			if resumeCtx.Err() != nil {
+				return nil, errors.New("request timed out")
+			}
+			return nil, fmt.Errorf("the event stream ended early and cannot be resumed: %w", err)
+		}
+		resp = next
 	}
 }
 

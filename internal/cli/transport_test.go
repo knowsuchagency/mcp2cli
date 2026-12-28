@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -266,6 +267,70 @@ func TestMCPHTTPResumesEventStream(t *testing.T) {
 			}
 			if !slices.Equal(asked, tc.want) {
 				t.Errorf("resumed after %q, want %q", asked, tc.want)
+			}
+		})
+	}
+}
+
+// A server that keeps ending the stream without the response must not keep the
+// command waiting forever.
+func TestMCPHTTPStopsResuming(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, failure string
+		fresh                 bool // Each resumed stream brings a new event ID.
+		hold                  time.Duration
+		resumes               int // Zero means until the time limit.
+	}{
+		{name: "tool call, nothing new", method: "tools/call", failure: "keeps ending without a response", resumes: 5},
+		{name: "listing, nothing new", method: "tools/list", failure: "keeps ending without a response", resumes: 5},
+		{name: "listing, new IDs for ever", method: "tools/list", fresh: true, failure: "request timed out"},
+		{name: "listing, stream left open", method: "tools/list", hold: time.Minute, failure: "request timed out", resumes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var resumes atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var msg struct{ Method string }
+				_ = json.NewDecoder(r.Body).Decode(&msg)
+				switch {
+				case msg.Method == "initialize":
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}`)
+				case msg.Method == tc.method:
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprint(w, "id: a\nretry: 100\ndata:\n\n")
+				case r.Method == http.MethodGet && r.Header.Get("Last-Event-ID") != "":
+					n := resumes.Add(1)
+					w.Header().Set("Content-Type", "text/event-stream")
+					if tc.fresh {
+						fmt.Fprintf(w, "id: %d\ndata:\n\n", n)
+					}
+					w.(http.Flusher).Flush()
+					select {
+					case <-r.Context().Done():
+					case <-time.After(tc.hold):
+					}
+				case r.Method == http.MethodGet:
+					w.WriteHeader(http.StatusMethodNotAllowed)
+				default:
+					w.WriteHeader(http.StatusAccepted)
+				}
+			}))
+			defer server.Close()
+			c, err := connectMCP(ctx, options{endpoint: server.URL, transport: "streamable"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.close()
+			c.(*mcpConnection).mcpWire.(*mcpHTTP).client.Timeout = time.Second
+			var output object
+			err = c.rpc(ctx, tc.method, object{"name": "slow"}, &output)
+			if ctx.Err() != nil || err == nil || !strings.Contains(err.Error(), tc.failure) {
+				t.Errorf("error = %v, want %q", err, tc.failure)
+			}
+			if got := int(resumes.Load()); tc.resumes != 0 && got != tc.resumes {
+				t.Errorf("resumed %d times, want %d", got, tc.resumes)
 			}
 		})
 	}
