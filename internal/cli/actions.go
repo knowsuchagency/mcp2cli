@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 )
 
@@ -169,12 +170,19 @@ func actionPrompt(ctx context.Context, c mcpClient, name string, args []string) 
 	return object{"description": result.Description, "messages": messages}, nil
 }
 
+// completionArg finds the ":ARG=" of --complete, where ARG is not part of a URI.
+var completionArg = regexp.MustCompile(`:[^:=/?#&{}]+=`)
+
 func actionComplete(ctx context.Context, c mcpClient, spec string) (object, error) {
 	part, prefix, ok := strings.Cut(spec, "=")
 	if !ok {
 		return nil, errors.New("--complete expects REF:ARG=PREFIX (e.g. 'my-prompt:city=San')")
 	}
-	// The reference can itself contain colons (scheme, port, URI template).
+	// The reference can itself contain colons (scheme, port, URI template) and
+	// equals signs (the query of a URI template).
+	if at := completionArg.FindStringIndex(spec); at != nil {
+		part, prefix = spec[:at[1]-1], spec[at[1]:]
+	}
 	sep := strings.LastIndexByte(part, ':')
 	if sep <= 0 || sep == len(part)-1 {
 		return nil, fmt.Errorf("--complete could not split '%s' into REF:ARG", part)

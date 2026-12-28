@@ -38,6 +38,34 @@ func TestResourceCompletionPreservesDelimiters(t *testing.T) {
 	}
 }
 
+func TestCompletionSpecs(t *testing.T) {
+	for _, tc := range []struct{ spec, typ, ref, arg, prefix string }{
+		{"db://rows?table={table}:table=us", "ref/resource", "db://rows?table={table}", "table", "us"},
+		{"https://host:8080/find?q={q}&max=5:q=a:b=c", "ref/resource", "https://host:8080/find?q={q}&max=5", "q", "a:b=c"},
+		{"db://rows?table={table}:table=", "ref/resource", "db://rows?table={table}", "table", ""},
+		{"greeting:name=a=b:c=d", "ref/prompt", "greeting", "name", "a=b:c=d"},
+		{"docs/greeting:first/name=x", "ref/prompt", "docs/greeting", "first/name", "x"},
+	} {
+		key := "name"
+		if tc.typ == "ref/resource" {
+			key = "uri"
+		}
+		want := object{
+			"ref":      object{"type": tc.typ, key: tc.ref},
+			"argument": object{"name": tc.arg, "value": tc.prefix},
+		}
+		client := actionRPC{respond: func(_ string, params object) string {
+			if !reflect.DeepEqual(params, want) {
+				t.Errorf("%s: sent %v, want %v", tc.spec, params, want)
+			}
+			return `{"completion":{"values":[]}}`
+		}}
+		if _, err := actionComplete(context.Background(), client, tc.spec); err != nil {
+			t.Errorf("%s: %v", tc.spec, err)
+		}
+	}
+}
+
 func TestInvalidCompletionSpec(t *testing.T) {
 	for _, spec := range []string{"prompt:arg", "prompt=", ":arg=x", "prompt:=x"} {
 		if _, err := actionComplete(context.Background(), nil, spec); err == nil || !strings.Contains(err.Error(), "--complete") {
