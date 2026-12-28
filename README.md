@@ -342,6 +342,8 @@ When the schema of a JSON body field allows `null`, `--help` marks its flag `(or
 
 A parameter that the spec declares with JSON `content` in place of a `schema` is sent as one JSON document, so `--filter '{"age":3}'` arrives as `filter={"age":3}`.
 
+A header parameter that the spec requires needs no flag when `--auth-header` or `--oauth` already sends that header. As OpenAPI 3 says to ignore parameters named `Accept`, `Content-Type` and `Authorization`, their flags are always optional there.
+
 A request goes to the first of the `servers` of its operation, then of its path, then of the document, and `--base-url` replaces all of them. `--auth-header` values are sent with the request even when that server is on another host. OAuth tokens are only sent to the host of a remote spec or of `--base-url`.
 
 ### GraphQL mode

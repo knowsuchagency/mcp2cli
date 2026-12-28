@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -529,6 +530,22 @@ func (op apiOperation) command(root *apiObject) apiCommand {
 	return c
 }
 
+// relaxHeaders makes the flag optional for a header that --auth-header or --oauth
+// sends. OpenAPI 3 also says to ignore a parameter for Accept, Content-Type or
+// Authorization. Its flag stays, for those who want to set one.
+func (o options) relaxHeaders(params []parameter, version3 bool) {
+	sent := map[string]bool{"Accept": version3, "Content-Type": version3, "Authorization": version3 || o.oauth}
+	for _, pair := range o.auth {
+		name, _, _ := strings.Cut(pair, ":")
+		sent[http.CanonicalHeaderKey(strings.TrimSpace(name))] = true
+	}
+	for i := range params {
+		if p := &params[i]; p.Location == "header" && sent[http.CanonicalHeaderKey(p.key)] {
+			p.Required = false
+		}
+	}
+}
+
 var apiServerVariable = regexp.MustCompile(`\{([^{}]+)\}`)
 
 // apiBaseURL uses servers, which the operation or its path declares, in place of
@@ -598,6 +615,7 @@ func runOpenAPI(o options, args []string) error {
 			continue
 		}
 		cmd := op.command(root)
+		o.relaxHeaders(cmd.params, !isSwagger2(root))
 		if list {
 			rows = append(rows, object{"name": cmd.name, "method": cmd.method, "path": cmd.path, "description": cmd.desc, "parameters": cmd.params})
 			continue
