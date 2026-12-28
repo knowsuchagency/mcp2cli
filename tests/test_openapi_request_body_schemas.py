@@ -391,6 +391,9 @@ LIST_CHOICES = {
         "sizes": {"type": "array", "items": {"type": "integer", "enum": [1, 2]}},
         "levels": {"type": "array", "items": {"enum": ["auto", 1]}},
         "gaps": {"type": "array", "items": {"type": "string", "nullable": True, "enum": ["a", "b"]}},
+        # Some specs have the choices of the items beside them.
+        "colors": {"type": "array", "items": {"type": "string"}, "enum": ["red", "blue"]},
+        "pairs": {"type": "array", "items": {"type": "integer"}, "enum": [[1, 2], [3]]},
     },
 }
 
@@ -400,6 +403,7 @@ def test_list_items_show_their_choices(tmp_path):
     params = json.loads(result.stdout)[0]["parameters"]
     assert {p["name"]: p["choices"] for p in params} == {
         "status": ["available", "sold"], "sizes": [1, 2], "levels": ["auto", 1], "gaps": ["a", "b"],
+        "colors": ["red", "blue"], "pairs": [[1, 2], [3]],
     }
 
 
@@ -409,6 +413,7 @@ def test_list_items_show_their_choices(tmp_path):
         (["--status", "sold,available", "--sizes", "[2]"], {"status": ["sold", "available"], "sizes": [2]}),
         (["--levels", "auto,1", "--gaps", '["b",null]'], {"levels": ["auto", 1], "gaps": ["b", None]}),
         (["--status", "[]"], {"status": []}),
+        (["--colors", "blue,red", "--pairs", "1,2"], {"colors": ["blue", "red"], "pairs": [1, 2]}),
     ],
 )
 def test_list_items_take_their_choices(tmp_path, body_endpoint, argv, body):
@@ -421,6 +426,8 @@ def test_list_items_take_their_choices(tmp_path, body_endpoint, argv, body):
     ("--status", "sold,gone", "gone (choose from available, sold)"),
     ("--sizes", "[1,3]", "3 (choose from 1, 2)"),
     ("--levels", "2", "2 (choose from auto, 1)"),
+    ("--colors", "red,green", "green (choose from red, blue)"),
+    ("--pairs", "1", "1 (choose from "),
 ])
 def test_list_items_are_checked(tmp_path, flag, value, message):
     result = _run(tmp_path, _spec("http://unused", LIST_CHOICES), "create-pet", flag, value)

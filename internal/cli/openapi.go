@@ -354,9 +354,14 @@ func (c *apiCommand) addParam(name, loc, desc string, required bool, s *apiObjec
 		p.Description += " (JSON " + p.kind + ")"
 		items := apiNullable(apiFlatten(s.child("items")))
 		p.item = apiKind(items)
-		if p.kind == "array" && p.Choices == nil {
-			p.Choices = apiChoices(items)
-			p.itemChoices = p.Choices != nil
+		if p.kind == "array" {
+			// Some specs have the enum of the items beside them. Unless it lists
+			// arrays, no array could match it.
+			whole := slices.ContainsFunc(p.Choices, func(c any) bool { _, ok := c.([]any); return ok })
+			if p.Choices == nil {
+				p.Choices = apiChoices(items)
+			}
+			p.itemChoices = p.Choices != nil && !whole
 		}
 	case strings.HasPrefix(p.kind, "integer") || strings.HasPrefix(p.kind, "number"):
 		p.Type = strings.ReplaceAll(strings.ReplaceAll(p.kind, "integer", "int"), "number", "float")
