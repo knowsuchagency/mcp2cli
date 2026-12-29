@@ -249,11 +249,15 @@ mcp2cli --graphql https://api.example.com/graphql --dry-run create-user --name "
 # prints the POST with the generated query document and its variables
 mcp2cli --mcp https://mcp.example.com/sse --dry-run create-task --title "Fix bug"
 # {"method":"tools/call","params":{"name":"create_task","arguments":{"title":"Fix bug"}}}
+mcp2cli --mcp https://mcp.example.com/sse --dry-run --get-prompt greeting --prompt-arg name=Alice
+# {"method":"prompts/get","params":{"name":"greeting","arguments":{"name":"Alice"}}}
 ```
 
 Literal `--auth-header` values are masked (`env:`/`file:` references are shown as
 given), and an OAuth token is not shown. Discovery (the spec, schema or tool list)
-still happens. A `--dry-run` after the command name is the command's own flag.
+still happens. For `--get-prompt`, `--read-resource` and `--complete` the server is
+not contacted, so names, URIs and arguments are not checked. A `--dry-run` after the command
+name is the command's own flag.
 
 ### JSON request body (`--req-json` / `--stdin`)
 

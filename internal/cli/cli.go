@@ -153,8 +153,8 @@ func parseOptions(args []string) (options, []string, error) {
 		return o, nil, errors.New("--schema is only supported for MCP sources (--mcp, --mcp-stdio, or --session)")
 	}
 	if o.dryRun && (o.authAction != "" || o.sessionList || o.sessionStart != "" || o.sessionStop != "" ||
-		o.listResources || o.listTemplates || o.readResource != "" || o.listPrompts || o.getPrompt != "" || o.complete != "") {
-		return o, nil, usageError("--dry-run only applies to calling a command")
+		o.listResources || o.listTemplates || o.listPrompts) {
+		return o, nil, usageError("--dry-run only applies to calling a command, --get-prompt, --read-resource and --complete")
 	}
 	if !slices.Contains([]string{"auto", "streamable", "sse"}, o.transport) {
 		return o, nil, usageError("invalid --transport: choose auto, streamable or sse")
@@ -331,6 +331,9 @@ func runMCP(o options, args []string) error {
 		}
 	}()
 	if o.listResources || o.listTemplates || o.readResource != "" || o.getPrompt != "" || o.listPrompts || o.complete != "" {
+		if o.dryRun {
+			return o.showAction()
+		}
 		if err := connect(); err != nil {
 			return err
 		}
@@ -404,7 +407,7 @@ func runMCP(o options, args []string) error {
 		return err
 	}
 	if o.dryRun {
-		return o.showToolCall(t.Name, values)
+		return o.showCall("tools/call", t.Name, values)
 	}
 	if err := connect(); err != nil {
 		return err

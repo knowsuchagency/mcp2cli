@@ -131,12 +131,17 @@ func actionRead(ctx context.Context, c mcpClient, uri string) (string, error) {
 	return strings.Join(parts, "\n"), nil
 }
 
-func actionPrompt(ctx context.Context, c mcpClient, name string, args []string) (object, error) {
+// promptArguments turns the KEY=VALUE pairs of --prompt-arg into arguments.
+func promptArguments(pairs []string) object {
 	arguments := object{}
-	for _, arg := range args {
-		k, v, _ := strings.Cut(arg, "=")
+	for _, pair := range pairs {
+		k, v, _ := strings.Cut(pair, "=")
 		arguments[k] = v
 	}
+	return arguments
+}
+
+func actionPrompt(ctx context.Context, c mcpClient, name string, args []string) (object, error) {
 	var result struct {
 		Description string
 		Messages    []struct {
@@ -144,7 +149,7 @@ func actionPrompt(ctx context.Context, c mcpClient, name string, args []string) 
 			Content object
 		}
 	}
-	if err := c.rpc(ctx, "prompts/get", object{"name": name, "arguments": arguments}, &result); err != nil {
+	if err := c.rpc(ctx, "prompts/get", object{"name": name, "arguments": promptArguments(args)}, &result); err != nil {
 		return nil, err
 	}
 	if result.Messages == nil {
@@ -173,7 +178,8 @@ func actionPrompt(ctx context.Context, c mcpClient, name string, args []string) 
 // completionArg finds the ":ARG=" of --complete, where ARG is not part of a URI.
 var completionArg = regexp.MustCompile(`:[^:=/?#&{}]+=`)
 
-func actionComplete(ctx context.Context, c mcpClient, spec string) (object, error) {
+// completionParams turns the REF:ARG=PREFIX of --complete into request parameters.
+func completionParams(spec string) (object, error) {
 	part, prefix, ok := strings.Cut(spec, "=")
 	if !ok {
 		return nil, errors.New("--complete expects REF:ARG=PREFIX (e.g. 'my-prompt:city=San')")
@@ -194,7 +200,14 @@ func actionComplete(ctx context.Context, c mcpClient, spec string) (object, erro
 	} else {
 		ref = object{"type": "ref/prompt", "name": name}
 	}
-	params := object{"ref": ref, "argument": object{"name": part[sep+1:], "value": prefix}}
+	return object{"ref": ref, "argument": object{"name": part[sep+1:], "value": prefix}}, nil
+}
+
+func actionComplete(ctx context.Context, c mcpClient, spec string) (object, error) {
+	params, err := completionParams(spec)
+	if err != nil {
+		return nil, err
+	}
 	var result struct {
 		Completion *struct {
 			Values  []string

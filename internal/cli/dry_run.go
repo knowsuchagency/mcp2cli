@@ -29,13 +29,31 @@ type shownPart struct {
 	Value       *string `json:"value,omitempty"`
 }
 
-// showToolCall prints the MCP request that --dry-run stops before sending.
-func (o options) showToolCall(name string, arguments object) error {
+// showCall prints the tools/call or prompts/get request that --dry-run stops
+// before sending.
+func (o options) showCall(method, name string, arguments object) error {
 	type params struct {
 		Name      string `json:"name"`
 		Arguments object `json:"arguments"`
 	}
-	return o.emit(object{"method": "tools/call", "params": params{name, arguments}})
+	return o.emit(object{"method": method, "params": params{name, arguments}})
+}
+
+// showAction prints the request of --complete, --read-resource or --get-prompt,
+// the only actions that --dry-run is allowed with, in the order of runActions.
+func (o options) showAction() error {
+	switch {
+	case o.complete != "":
+		params, err := completionParams(o.complete)
+		if err != nil {
+			return err
+		}
+		return o.emit(object{"method": "completion/complete", "params": params})
+	case o.readResource != "":
+		return o.emit(object{"method": "resources/read", "params": object{"uri": o.readResource}})
+	default:
+		return o.showCall("prompts/get", o.getPrompt, promptArguments(o.promptArgs))
+	}
 }
 
 // showRequest prints the HTTP request that --dry-run stops before sending.

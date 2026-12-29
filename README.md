@@ -498,12 +498,22 @@ mcp2cli --graphql https://api.example.com/graphql --dry-run users --limit 10
 # MCP: the tools/call request
 mcp2cli --mcp https://mcp.example.com/mcp --dry-run search --query "test"
 # {"method":"tools/call","params":{"name":"search","arguments":{"query":"test"}}}
+
+# MCP prompts, resources and completions
+mcp2cli --mcp https://mcp.example.com/mcp --dry-run --get-prompt greeting --prompt-arg name=Alice
+# {"method":"prompts/get","params":{"name":"greeting","arguments":{"name":"Alice"}}}
+mcp2cli --mcp https://mcp.example.com/mcp --dry-run --read-resource file:///docs/a.txt
+# {"method":"resources/read","params":{"uri":"file:///docs/a.txt"}}
+mcp2cli --mcp https://mcp.example.com/mcp --dry-run --complete "db://rows?table={table}:table=us"
+# {"method":"completion/complete","params":{"argument":{"name":"table","value":"us"},"ref":{"type":"ref/resource","uri":"db://rows?table={table}"}}}
 ```
 
 A JSON body is shown as JSON, a multipart form as a list of its parts (a file by
 its name and size), other text as it is, and anything else only by its
 `bodySize`. `--auth-header` values appear as `bake show` prints them, and an
-OAuth token is not shown. The spec, schema or tool list is still loaded.
+OAuth token is not shown. The spec, schema or tool list is still loaded. For
+`--get-prompt`, `--read-resource` and `--complete` the server is not contacted, so
+names, URIs and arguments are not checked.
 
 A `--dry-run` after the command name belongs to the command, such as an API's
 own `dryRun` parameter.
