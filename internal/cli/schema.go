@@ -218,10 +218,24 @@ func kindOf(s object) string {
 		if len(concrete) == 1 {
 			return concrete[0]
 		}
-		// Both are numbers, so a string would not satisfy the schema.
-		if slices.Contains(concrete, "integer") && slices.Contains(concrete, "number") &&
-			!slices.ContainsFunc(concrete, func(k string) bool { return k != "integer" && k != "number" }) {
-			return "number"
+		// Without a string among them, text would not satisfy the schema.
+		if !slices.Contains(concrete, "string") {
+			numeric := ""
+			switch {
+			case slices.Contains(concrete, "number"):
+				numeric = "number"
+			case slices.Contains(concrete, "integer"):
+				numeric = "integer"
+			}
+			switch {
+			case numeric == "":
+			case slices.Contains(concrete, "array") || slices.Contains(concrete, "object"):
+				return numeric + "|json"
+			case slices.Contains(concrete, "boolean"):
+				return numeric + "|bool"
+			default:
+				return numeric
+			}
 		}
 	}
 	if choices, ok := s["enum"].([]any); ok && len(choices) > 0 {
@@ -250,9 +264,13 @@ func kindOf(s object) string {
 			case "number":
 				numeric = "number"
 			case "null":
-			case "string", "boolean":
-				if other == "" {
+			case "string":
+				if other != "|json" {
 					other = "|str"
+				}
+			case "boolean":
+				if other == "" {
+					other = "|bool"
 				}
 			default:
 				// An array, an object or a reference, whose values are JSON.
@@ -399,9 +417,9 @@ func (t tool) parameters() ([]parameter, error) {
 			p.Description = key
 		}
 		switch p.kind {
-		case "integer", "integer|str", "integer|json":
+		case "integer", "integer|str", "integer|bool", "integer|json":
 			p.Type = "int" + strings.TrimPrefix(p.kind, "integer")
-		case "number", "number|str", "number|json":
+		case "number", "number|str", "number|bool", "number|json":
 			p.Type = "float" + strings.TrimPrefix(p.kind, "number")
 		case "boolean":
 			p.Type = "boolean"
@@ -445,7 +463,7 @@ func propertyOrder(raw json.RawMessage, props object) []string {
 
 func coerce(value, kind, item string) (any, error) {
 	switch kind {
-	case "integer", "number", "integer|str", "number|str", "integer|json", "number|json":
+	case "integer", "number", "integer|str", "number|str", "integer|bool", "number|bool", "integer|json", "number|json":
 		var n json.Number
 		if !strings.HasPrefix(value, "\"") && decode([]byte(value), &n) == nil && n != "" && (!strings.HasPrefix(kind, "integer") || !strings.ContainsAny(n.String(), ".eE")) {
 			return n, nil
@@ -455,6 +473,11 @@ func coerce(value, kind, item string) (any, error) {
 		}
 		if strings.HasSuffix(kind, "|json") {
 			return coerce(value, "", "")
+		}
+		if strings.HasSuffix(kind, "|bool") {
+			if v, err := coerce(value, "boolean", ""); err == nil {
+				return v, nil
+			}
 		}
 		return nil, fmt.Errorf("expected %s", kind)
 	case "boolean":

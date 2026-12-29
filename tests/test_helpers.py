@@ -351,3 +351,24 @@ def test_a_number_or_json_flag_sends_json(schema_server):
     }
     result = run(*source, "probe", "--ids", "7", "--size", "2.5", "--limit", "5", "--key", "abc")
     assert json.loads(result.stdout) == {"ids": 7, "size": 2.5, "limit": 5, "key": "abc"}
+
+
+def test_a_union_without_a_string_sends_no_text(schema_server):
+    integer, boolean = {"type": "integer"}, {"type": "boolean"}
+    source = schema_server("probe", properties={
+        # zod writes z.union([z.number(), z.boolean()]) like retry.
+        "retry": {"type": ["number", "boolean"]},
+        "limit": {"anyOf": [integer, boolean, {"type": "null"}]},
+        "ids": {"type": ["integer", "array", "null"], "items": integer},
+        "text": {"anyOf": [boolean, integer, {"type": "string"}]},
+        "name": {"type": ["integer", "string"]},
+    })
+    [row] = json.loads(run(*source, "--list", "--json").stdout)
+    types = {p["name"]: p["type"] for p in row["parameters"]}
+    assert (types["retry"], types["limit"], types["ids"]) == ("float|bool", "int|bool", "int|json")
+    result = run(*source, "probe", "--retry", "3", "--limit", "true", "--ids", "[1,2]", "--text", "true", "--name", "7")
+    assert json.loads(result.stdout) == {"retry": 3, "limit": True, "ids": [1, 2], "text": "true", "name": "7"}
+    result = run(*source, "probe", "--retry", "false", "--limit", "5", "--ids", "7")
+    assert json.loads(result.stdout) == {"retry": False, "limit": 5, "ids": 7}
+    bad = subprocess.run([*CLI, *source, "probe", "--retry", "often"], capture_output=True, encoding="utf-8", timeout=20)
+    assert bad.returncode != 0 and "--retry: expected number|bool" in bad.stderr

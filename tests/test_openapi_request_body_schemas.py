@@ -522,6 +522,32 @@ def test_a_number_or_json_flag_sends_json(tmp_path, body_endpoint, argv, sent):
     assert json.loads(result.stdout)["body"] == sent
 
 
+@pytest.mark.parametrize("argv,sent", [
+    (["--retry", "3", "--limit", "true", "--ids", "[1,2]", "--size", "2"], {"retry": 3.0, "limit": True, "ids": [1, 2], "size": 2}),
+    (["--retry", "false", "--limit", "5", "--ids", "7", "--size", "2.5"], {"retry": False, "limit": 5, "ids": 7, "size": 2.5}),
+    (["--text", "true", "--name", "7"], {"text": "true", "name": "7"}),
+])
+def test_a_union_without_a_string_sends_no_text(tmp_path, body_endpoint, argv, sent):
+    schema = {"type": "object", "properties": {
+        "retry": {"type": ["number", "boolean"]},
+        "limit": {"anyOf": [{"type": "integer"}, {"type": "boolean"}, {"type": "null"}]},
+        "ids": {"type": ["integer", "array", "null"], "items": {"type": "integer"}},
+        "size": {"type": ["integer", "number"]},
+        "text": {"anyOf": [{"type": "integer"}, {"type": "boolean"}, {"type": "string"}]},
+        "name": {"type": ["integer", "string"]},
+    }}
+    result = _run(tmp_path, _spec(body_endpoint, schema), "create-pet", *argv)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["body"] == sent
+
+
+def test_a_union_without_a_string_refuses_text(tmp_path):
+    schema = {"type": "object", "properties": {"retry": {"type": ["number", "boolean"]}}}
+    result = _run(tmp_path, _spec("http://unused", schema), "create-pet", "--retry", "often")
+    assert result.returncode != 0
+    assert "argument --retry: expected number|bool" in result.stderr
+
+
 def test_a_flag_can_repeat_its_value(tmp_path, body_endpoint):
     argv = ["--age", "3", "--age=3", "--toys", "ball,bone", "--toys", '["ball", "bone"]']
     result = _run(tmp_path, _spec(body_endpoint, NULLABLE_BODY), "create-pet", *argv)
