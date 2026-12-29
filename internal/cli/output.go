@@ -94,6 +94,21 @@ func (o options) httpClient() *http.Client {
 	}
 	return client
 }
+
+// withRedirect adds to the error text of a response where it redirects to, as
+// redirects are not followed. The query is left out: it can hold a signature or
+// a token.
+func withRedirect(text string, resp *http.Response) string {
+	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return text
+	}
+	target, err := resp.Location()
+	if err != nil {
+		return text
+	}
+	target.RawQuery, target.ForceQuery = "", false
+	return strings.TrimSpace(text) + " (redirects to " + target.Redacted() + ")"
+}
 func (o options) httpResult(resp *http.Response) error {
 	defer resp.Body.Close()
 	data, err := readBounded(resp.Body)
@@ -101,7 +116,7 @@ func (o options) httpResult(resp *http.Response) error {
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, data)
+		return errors.New(withRedirect(fmt.Sprintf("HTTP %d: %s", resp.StatusCode, data), resp))
 	}
 	// A piped raw body may be a binary download, so add nothing to it.
 	if o.raw && !o.json && !isTerminal(os.Stdout) {
