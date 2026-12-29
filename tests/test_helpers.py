@@ -372,3 +372,23 @@ def test_a_union_without_a_string_sends_no_text(schema_server):
     assert json.loads(result.stdout) == {"retry": False, "limit": 5, "ids": 7}
     bad = subprocess.run([*CLI, *source, "probe", "--retry", "often"], capture_output=True, encoding="utf-8", timeout=20)
     assert bad.returncode != 0 and "--retry: expected number|bool" in bad.stderr
+
+
+def test_a_boolean_or_json_flag_sends_a_boolean(schema_server):
+    boolean = {"type": "boolean"}
+    source = schema_server("probe", properties={
+        # Pydantic writes a field of type bool | dict | None like cache.
+        "cache": {"anyOf": [boolean, {"type": "object"}, {"type": "null"}]},
+        "tags": {"type": ["boolean", "array"], "items": {"type": "string"}},
+        "text": {"anyOf": [boolean, {"type": "object"}, {"type": "string"}]},
+        "any": {"anyOf": [boolean, {"description": "anything"}]},
+    })
+    [row] = json.loads(run(*source, "--list", "--json").stdout)
+    types = {p["name"]: p["type"] for p in row["parameters"]}
+    assert types == {"cache": "bool|json", "tags": "bool|json", "text": "str", "any": "str"}
+    result = run(*source, "probe", "--cache", "true", "--tags", "false", "--text", "true", "--any", "true")
+    assert json.loads(result.stdout) == {"cache": True, "tags": False, "text": "true", "any": "true"}
+    result = run(*source, "probe", "--cache", '{"ttl":5}', "--tags", '["a"]')
+    assert json.loads(result.stdout) == {"cache": {"ttl": 5}, "tags": ["a"]}
+    result = run(*source, "probe", "--cache", "null")
+    assert json.loads(result.stdout) == {"cache": None}

@@ -573,6 +573,24 @@ def test_a_union_without_a_string_refuses_text(tmp_path):
     assert "argument --retry: expected number|bool" in result.stderr
 
 
+@pytest.mark.parametrize("argv,sent", [
+    (["--cache", "true", "--tags", "false"], {"cache": True, "tags": False}),
+    (["--cache", '{"ttl":5}', "--tags", '["a"]'], {"cache": {"ttl": 5}, "tags": ["a"]}),
+    (["--cache", "null", "--text", "true", "--any", "true"], {"cache": None, "text": "true", "any": "true"}),
+])
+def test_a_boolean_or_json_flag_sends_a_boolean(tmp_path, body_endpoint, argv, sent):
+    boolean = {"type": "boolean"}
+    schema = {"type": "object", "properties": {
+        "cache": {"anyOf": [boolean, {"type": "object"}, {"type": "null"}]},
+        "tags": {"type": ["boolean", "array"], "items": {"type": "string"}},
+        "text": {"anyOf": [boolean, {"type": "object"}, {"type": "string"}]},
+        "any": {"anyOf": [boolean, {"description": "anything"}]},
+    }}
+    result = _run(tmp_path, _spec(body_endpoint, schema), "create-pet", *argv)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["body"] == sent
+
+
 def test_a_flag_can_repeat_its_value(tmp_path, body_endpoint):
     argv = ["--age", "3", "--age=3", "--toys", "ball,bone", "--toys", '["ball", "bone"]']
     result = _run(tmp_path, _spec(body_endpoint, NULLABLE_BODY), "create-pet", *argv)

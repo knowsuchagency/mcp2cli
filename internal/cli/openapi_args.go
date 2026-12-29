@@ -145,6 +145,11 @@ func apiValue(raw, kind, item string) (any, error) {
 		return raw, nil
 	case "boolean":
 		return coerce(raw, kind, item)
+	case "boolean|json":
+		if raw == "true" || raw == "false" {
+			return raw == "true", nil
+		}
+		return apiValue(raw, "", "")
 	}
 	if strings.HasPrefix(kind, "integer") || strings.HasPrefix(kind, "number") {
 		if strings.HasPrefix(kind, "integer") {

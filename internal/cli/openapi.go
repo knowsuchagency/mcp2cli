@@ -301,6 +301,10 @@ func apiKind(s *apiObject) string {
 		}
 	}
 	if len(kinds) == 0 {
+		// Without a string among them, the text "true" would not satisfy the schema.
+		if types["boolean"] && (types["array"] || types["object"]) && !types["string"] && !types["other"] {
+			return "boolean|json"
+		}
 		return ""
 	}
 	if types["array"] || types["object"] || types["other"] {
@@ -360,6 +364,8 @@ func (c *apiCommand) addParam(name, loc, desc string, required bool, s *apiObjec
 		p.Description += " (file path)"
 	case p.kind == "boolean":
 		p.Type = "boolean"
+	case p.kind == "boolean|json":
+		p.Type = "bool|json"
 	case p.kind == "object" || p.kind == "array":
 		p.Description += " (JSON " + p.kind + ")"
 		items := apiNullable(apiFlatten(s.child("items")))

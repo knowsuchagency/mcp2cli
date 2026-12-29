@@ -228,6 +228,8 @@ func kindOf(s object) string {
 				numeric = "integer"
 			}
 			switch {
+			case numeric == "" && slices.Contains(concrete, "boolean"):
+				return "boolean|json"
 			case numeric == "":
 			case slices.Contains(concrete, "array") || slices.Contains(concrete, "object"):
 				return numeric + "|json"
@@ -254,6 +256,7 @@ func kindOf(s object) string {
 	for _, key := range []string{"anyOf", "oneOf"} {
 		branches, _ := s[key].([]any)
 		var numeric, other string
+		boolean, text := false, false
 		for _, v := range branches {
 			b, _ := v.(object)
 			switch b["type"] {
@@ -265,20 +268,27 @@ func kindOf(s object) string {
 				numeric = "number"
 			case "null":
 			case "string":
+				text = true
 				if other != "|json" {
 					other = "|str"
 				}
 			case "boolean":
+				boolean = true
 				if other == "" {
 					other = "|bool"
 				}
 			default:
 				// An array, an object or a reference, whose values are JSON.
 				other = "|json"
+				// Without either, nothing says that the branch takes no string.
+				text = text || b["type"] == nil && b["$ref"] == nil
 			}
 		}
 		if numeric != "" {
 			return numeric + other
+		}
+		if boolean && !text && other == "|json" {
+			return "boolean|json"
 		}
 	}
 	if c, ok := s["const"]; ok {
@@ -423,6 +433,8 @@ func (t tool) parameters() ([]parameter, error) {
 			p.Type = "float" + strings.TrimPrefix(p.kind, "number")
 		case "boolean":
 			p.Type = "boolean"
+		case "boolean|json":
+			p.Type = "bool|json"
 		case "array", "object":
 			p.Description += " (JSON " + p.kind + ")"
 		}
@@ -488,6 +500,14 @@ func coerce(value, kind, item string) (any, error) {
 			return false, nil
 		}
 		return nil, errors.New("expected boolean")
+	case "boolean|json":
+		switch value {
+		case "true":
+			return true, nil
+		case "false":
+			return false, nil
+		}
+		return coerce(value, "", "")
 	case "object":
 		var obj object
 		if decode([]byte(value), &obj) != nil || obj == nil {
