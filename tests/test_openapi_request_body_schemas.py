@@ -15,7 +15,7 @@ def body_endpoint():
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(length) or b"null")
+            body = json.loads(self.rfile.read(length)) if length else "<no body>"
             payload = json.dumps({"body": body, "type": self.headers.get("Content-Type")}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -186,6 +186,24 @@ def test_body_without_properties_still_accepts_json(
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["body"] == payload
+
+
+@pytest.mark.parametrize(
+    "args,stdin",
+    [(["--req-json", "null"], None), (["--stdin"], "null\n")],
+)
+def test_explicit_json_null_is_not_an_absent_body(tmp_path, body_endpoint, args, stdin):
+    spec = _spec(body_endpoint, {"type": "string", "nullable": True})
+    result = _run(tmp_path, spec, "create-pet", *args, stdin=stdin)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"body": None, "type": "application/json"}
+
+
+def test_omitted_nullable_body_stays_absent(tmp_path, body_endpoint):
+    spec = _spec(body_endpoint, {"type": "string", "nullable": True})
+    result = _run(tmp_path, spec, "create-pet")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"body": "<no body>", "type": None}
 
 
 PET = {"type": "object", "properties": {"name": {"type": "string"}}}
