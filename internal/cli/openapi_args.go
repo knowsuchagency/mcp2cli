@@ -329,6 +329,10 @@ func (c apiCommand) parse(args []string) (apiInput, error) {
 		if err != nil {
 			return in, err
 		}
+		// A top-level JSON null decodes to nil, which otherwise means no body.
+		if v == nil && isAPIJSON(c.media) {
+			v = json.RawMessage("null")
+		}
 		in.body = v
 	}
 	var conflicts []string
