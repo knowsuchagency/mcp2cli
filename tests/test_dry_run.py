@@ -292,14 +292,54 @@ def test_session(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "action",
-    [["--get-prompt", "greeting"], ["--read-resource", "file:///a"], ["--list-resources"], ["--session-list"]],
-    ids=["get-prompt", "read-resource", "list-resources", "session-list"],
+    "action, method, params",
+    [
+        (
+            ["--get-prompt", "greeting", "--prompt-arg", "name=a=b", "--prompt-arg", "style="],
+            "prompts/get",
+            {"name": "greeting", "arguments": {"name": "a=b", "style": ""}},
+        ),
+        (["--get-prompt", "greeting"], "prompts/get", {"name": "greeting", "arguments": {}}),
+        (["--read-resource", "file:///test/doc.txt"], "resources/read", {"uri": "file:///test/doc.txt"}),
+        (
+            ["--complete", "greeting:name=Al"],
+            "completion/complete",
+            {"ref": {"type": "ref/prompt", "name": "greeting"}, "argument": {"name": "name", "value": "Al"}},
+        ),
+        (
+            ["--complete", "db://rows?table={table}:table=us"],
+            "completion/complete",
+            {"ref": {"type": "ref/resource", "uri": "db://rows?table={table}"}, "argument": {"name": "table", "value": "us"}},
+        ),
+    ],
+    ids=["prompt", "prompt-without-arguments", "resource", "complete-prompt", "complete-resource"],
 )
-def test_actions_other_than_a_command_are_refused(action):
+def test_mcp_action_requests_are_printed_without_connecting(tmp_path, action, method, params):
+    command, log = _logging_server(tmp_path)
+    code, out, err = _run("--mcp-stdio", command, "--dry-run", *action)
+    assert code == 0, err
+    assert json.loads(out) == {"method": method, "params": params}
+    assert not log.exists()
+
+
+def test_malformed_completion_is_an_error(tmp_path):
+    command, log = _logging_server(tmp_path)
+    code, out, err = _run("--mcp-stdio", command, "--dry-run", "--complete", "greeting=Al")
+    assert code == 1
+    assert "--complete could not split 'greeting' into REF:ARG" in err
+    assert out == ""
+    assert not log.exists()
+
+
+@pytest.mark.parametrize(
+    "action",
+    [["--list-prompts"], ["--list-resources"], ["--list-resource-templates"], ["--session-list"]],
+    ids=["list-prompts", "list-resources", "list-resource-templates", "session-list"],
+)
+def test_other_actions_are_refused(action):
     code, out, err = _run("--mcp-stdio", f"{sys.executable} {MCP_SERVER}", "--dry-run", *action)
     assert code == 2
-    assert "--dry-run only applies to calling a command" in err
+    assert "--dry-run only applies to calling a command, --get-prompt, --read-resource and --complete" in err
     assert out == ""
 
 
