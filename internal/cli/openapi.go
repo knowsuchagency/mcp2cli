@@ -476,14 +476,13 @@ func (c *apiCommand) addBody(content *apiObject) {
 	}
 	if media == "" {
 		media = apiRawMedia(content)
-		if media != "" && c.method != "GET" {
+		if media != "" {
 			c.media, c.hasBody, c.rawBody = media, true, true
 		}
 		return
 	}
-	c.media = media
+	c.media, c.hasBody = media, true
 	props = schema.child("properties")
-	c.hasBody = len(props.keys) > 0 || c.method != "GET"
 	encoding := content.child(media).child("encoding")
 	for _, name := range props.keys {
 		prop := apiNullable(apiFlatten(props.child(name)))
