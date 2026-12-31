@@ -2,10 +2,12 @@ package cli
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -323,5 +325,37 @@ func TestAPIMultipartPartHeaders(t *testing.T) {
 		if !strings.Contains(string(data), part) {
 			t.Errorf("missing %q in %q", part, data)
 		}
+	}
+}
+
+type deadlineRecorder struct {
+	base     http.RoundTripper
+	deadline bool
+}
+
+func (d *deadlineRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	_, d.deadline = req.Context().Deadline()
+	return d.base.RoundTrip(req)
+}
+
+// An operation may take as long as the server needs, such as an export or an upload.
+func TestAPICallHasNoTimeLimit(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"ok":true}`)
+	}))
+	defer server.Close()
+	spec, err := parseAPISpec([]byte(`{"paths":{"/export":{"get":{"operationId":"export"}}}}`), "inline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := &deadlineRecorder{base: http.DefaultTransport}
+	previous := http.DefaultTransport
+	http.DefaultTransport = recorder
+	defer func() { http.DefaultTransport = previous }()
+	if err := apiOperations(spec)[0].command(spec).execute(options{}, server.URL, nil); err != nil {
+		t.Fatal(err)
+	}
+	if recorder.deadline {
+		t.Error("the request has a time limit")
 	}
 }

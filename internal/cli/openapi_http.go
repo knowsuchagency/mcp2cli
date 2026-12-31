@@ -270,7 +270,11 @@ func (c apiCommand) execute(o options, base string, args []string) error {
 	if o.dryRun {
 		return o.showRequest(req)
 	}
-	resp, err := o.httpClient().Do(req)
+	// An operation may take as long as it needs, like a tool call, whether it
+	// exports a report or uploads a large file.
+	client := o.httpClient()
+	client.Timeout = 0
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
