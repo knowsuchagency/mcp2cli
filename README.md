@@ -340,6 +340,8 @@ mcp2cli --spec https://petstore.swagger.io/v2/swagger.json get-pet-by-id --pet-i
 
 When the schema of a JSON body field allows `null`, `--help` marks its flag `(or null)` and `--name null` sends JSON `null`, for example to clear the field with a PATCH. To send the text `"null"` instead, use `--req-json '{"name": "null"}'`.
 
+`--list` shows each `operationId` in kebab case. The original spelling works too, so `getPetById` calls `get-pet-by-id`. A name shown by `--list` always wins.
+
 A parameter that the spec declares with JSON `content` in place of a `schema` is sent as one JSON document, so `--filter '{"age":3}'` arrives as `filter={"age":3}`.
 
 A header parameter that the spec requires needs no flag when `--auth-header` or `--oauth` already sends that header. As OpenAPI 3 says to ignore parameters named `Accept`, `Content-Type` and `Authorization`, their flags are always optional there.
@@ -366,6 +368,8 @@ mcp2cli --graphql https://api.example.com/graphql --auth-header "Authorization:B
 ```
 
 mcp2cli introspects the endpoint, discovers queries and mutations, auto-generates selection sets, and constructs parameterized queries with proper variable declarations. No SDL parsing, no code generation — just point and run.
+
+A field can also be called by its name in the schema, such as `createUser` for `create-user`. A name shown by `--list` always wins. When a query and a mutation share a name, use the listed `query-NAME` or `mutation-NAME`.
 
 For an argument that can be `null`, `--help` marks its flag `(or null)` and `--name null` sends `null`, for example to clear a field in a mutation. Without the flag the argument is left out. To send the text `"null"` instead, use `--req-json '{"name": "null"}'`.
 

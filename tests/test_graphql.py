@@ -618,6 +618,27 @@ def test_aliases_select_original_wire_fields(graphql_endpoint, queries, mutation
         assert payload["variables"] is None
 
 
+@pytest.mark.parametrize("queries, mutations, name, document", [
+    (["getUser"], ["createUser"], "getUser", "query { getUser }"),
+    (["getUser"], ["createUser"], "createUser", "mutation { createUser }"),
+    (["getUser", "get_user"], [], "get_user", "query { get_user }"),
+    # The alias of User is user, which wins over the field with that name.
+    (["User", "user"], [], "user", "query { User }"),
+    (["User", "user"], [], "User", "query { User }"),
+])
+def test_original_field_names_work_after_aliases(operation, queries, mutations, name, document):
+    query = operation(_name_collision_schema(queries, mutations), name)["query"]
+    assert " ".join(query.split()) == document
+
+
+def test_a_name_shared_by_a_query_and_a_mutation_is_ambiguous(graphql_endpoint):
+    run, requests = graphql_endpoint
+    result = run(_name_collision_schema(["user"], ["user"]), "user")
+    assert result.returncode == 2
+    assert 'ambiguous name: "user"; use --list' in result.stderr
+    assert requests == []
+
+
 def test_field_error_with_null_field_exits_nonzero(graphql_endpoint, graphql_schema):
     run, _ = graphql_endpoint
     result = run(graphql_schema, "user", "--id", "404", reply={
@@ -764,6 +785,17 @@ def test_filters_match_the_name_behind_a_prefix(baked_shop, filters, names):
     if "mutation-delete-log" not in names:
         assert shop("mutation-delete-log").returncode != 0
         assert requests == []
+
+
+def test_filters_apply_to_original_names(baked_shop):
+    bake, requests = baked_shop
+    shop = bake("--exclude", "delete-*")
+    refused = shop("deleteUser")
+    assert refused.returncode == 2
+    assert 'invalid choice: "deleteUser"' in refused.stderr
+    assert requests == []
+    assert shop("updateUser").returncode == 0
+    assert len(requests) == 1
 
 
 @pytest.mark.parametrize("fields", [

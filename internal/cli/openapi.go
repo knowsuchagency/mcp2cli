@@ -629,9 +629,16 @@ func runOpenAPI(o options, args []string) error {
 		o.usage()
 		return errors.New("Use --list to see all available commands.")
 	}
+	ops := apiOperations(root)
+	if !list {
+		ops, err = selectCommand(ops, args[0], func(op apiOperation) (string, string) { return op.name, op.details.text("operationId") })
+		if err != nil {
+			return err
+		}
+	}
 	rows := []object{}
-	for _, op := range apiOperations(root) {
-		if (!list && op.name != args[0]) || !o.allowed(op.name, strings.ToUpper(op.method)) {
+	for _, op := range ops {
+		if !o.allowed(op.name, strings.ToUpper(op.method)) {
 			continue
 		}
 		cmd := op.command(root)

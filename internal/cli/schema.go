@@ -143,6 +143,28 @@ func assignAliases(tools []tool) {
 	}
 }
 
+// selectCommand keeps only the command with the given alias or else, like an MCP
+// tool, the one with that original name. It looks at every command, so that a filter
+// never makes a name mean another command.
+func selectCommand[T any](commands []T, name string, names func(T) (alias, original string)) ([]T, error) {
+	var found []T
+	for i, c := range commands {
+		alias, original := names(c)
+		if alias == name {
+			return commands[i : i+1], nil
+		}
+		// An OpenAPI operation can lack an ID.
+		if original == name && name != "" {
+			found = append(found, c)
+		}
+	}
+	// A query and a mutation can have the same name.
+	if len(found) > 1 {
+		return nil, usageError("ambiguous name: %q; use --list", name)
+	}
+	return found, nil
+}
+
 type object = map[string]any
 
 func decode(data []byte, out any) error {
