@@ -502,6 +502,17 @@ def test_multipart_field_content_types(tmp_path, send):
     ]
 
 
+def test_multipart_leaves_out_null_fields(send):
+    spec = _multipart_spec()
+    content = spec["paths"]["/upload"]["post"]["requestBody"]["content"]
+    content["multipart/form-data"]["schema"]["required"] = []
+    data = send(spec, "upload-image", "--req-json", '{"caption":null,"tags":["one",null,""]}')
+    assert 'name="caption"' not in data["body"]
+    assert data["body"].count('name="tags"') == 2
+    assert 'name="tags"\r\n\r\none\r\n' in data["body"]
+    assert 'name="tags"\r\n\r\n\r\n' in data["body"]
+
+
 def _path_level_param_spec():
     """A path item that declares its parameters once, for every operation."""
     return {
