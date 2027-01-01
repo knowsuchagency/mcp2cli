@@ -485,6 +485,12 @@ func runGraphQL(o options, args []string) error {
 	types := s.index()
 	commands := s.commands(types)
 	list := len(args) == 0 || o.list || o.search != ""
+	if !list {
+		commands, err = selectCommand(commands, args[0], func(c graphqlCommand) (string, string) { return c.name, c.field.Name })
+		if err != nil {
+			return err
+		}
+	}
 	rows := []object{}
 	for _, c := range commands {
 		// A filter for delete-* also covers mutation-delete-user.
@@ -493,9 +499,6 @@ func runGraphQL(o options, args []string) error {
 		}
 		if list {
 			rows = append(rows, object{"name": c.name, "description": c.description(), "parameters": c.parameters(types), "operationType": c.operation, "_usage": c.field.Name})
-			continue
-		}
-		if c.name != args[0] {
 			continue
 		}
 		// Text that closes the command's own braces could add one that is filtered out.

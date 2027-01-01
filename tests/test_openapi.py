@@ -646,6 +646,30 @@ def test_command_names_remain_unique_and_addressable(tmp_path, send, entries, na
         assert (data["method"], data["path"]) == (method.upper(), path)
 
 
+@pytest.mark.parametrize("entries,name,path", [
+    ([("/a", "get", "listThings"), ("/b", "get", "getThing")], "getThing", "/b"),
+    ([("/a", "get", "getThing"), ("/b", "get", "get_thing")], "get_thing", "/b"),
+    # The alias of getThing is get-thing, which wins over the operation with that ID.
+    ([("/a", "get", "getThing"), ("/b", "get", "get-thing")], "get-thing", "/a"),
+    ([("/a", "get", "getThing"), ("/b", "get", "get-thing")], "getThing", "/a"),
+])
+def test_operation_ids_work_after_aliases(send, entries, name, path):
+    assert send(_collision_spec(*entries), name)["path"] == path
+
+
+@pytest.mark.parametrize("entries,name,message", [
+    ([("/a", "get", "doThing"), ("/b", "post", "doThing")], "doThing",
+     'ambiguous name: "doThing"; use --list'),
+    # An operation without an ID has no other name.
+    ([("/a", "delete", None)], "", "invalid choice: ''"),
+])
+def test_names_that_select_no_operation(tmp_path, echo_server, entries, name, message):
+    source = _source(tmp_path, _collision_spec(*entries))
+    result = _cli(source, "--base-url", echo_server, name)
+    assert result.returncode == 2, result.stdout
+    assert message in result.stderr
+
+
 @pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
 def test_transport_fields_stay_out_of_json_body(send, method):
     data = send(

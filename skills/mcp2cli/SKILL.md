@@ -48,6 +48,9 @@ mcp2cli --graphql https://api.example.com/graphql users --limit 10
 mcp2cli --graphql https://api.example.com/graphql create-user --name "Alice"
 ```
 
+`--list` shows names in kebab case. The original MCP tool name, `operationId` or
+GraphQL field name works as a command too, unless it is another command's listed name.
+
 ## CLI Reference
 
 ```

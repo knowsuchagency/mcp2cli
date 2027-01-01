@@ -286,6 +286,27 @@ class TestBakeOpenAPI:
         assert "delete-pet" not in r.stdout
         assert "update-pet" not in r.stdout
 
+    @pytest.mark.parametrize("filters,name", [
+        (["--exclude", "delete-*"], "deleteUser"),
+        (["--methods", "POST"], "deleteUser"),
+        # This is the alias of deleteUser. Without it, the name must not reach the
+        # other operation, which has it as its ID.
+        (["--exclude", "delete-user"], "delete-user"),
+        (["--methods", "POST"], "delete-user"),
+    ])
+    def test_filters_apply_to_operation_ids(self, tmp_path, filters, name):
+        spec = tmp_path / "spec.json"
+        spec.write_text(json.dumps({"openapi": "3.0.0", "paths": {
+            "/v1/users": {"delete": {"operationId": "deleteUser"}, "post": {"operationId": "createUser"}},
+            "/v2/users": {"post": {"operationId": "delete-user"}},
+        }}))
+        created = _run("bake", "create", "users", "--spec", str(spec), "--base-url", "http://a.test", *filters)
+        assert created.returncode == 0, created.stderr
+        refused = _run("@users", "--dry-run", name)
+        assert refused.returncode == 2, refused.stdout
+        assert "invalid choice" in refused.stderr
+        assert _run("@users", "--dry-run", "createUser").returncode == 0
+
 
 class TestBakeInstall:
     def test_install_creates_wrapper(self, tmp_path):
