@@ -38,6 +38,10 @@ func apiMultipartRequest(req *http.Request, in apiInput, partMedia map[string]st
 			values = []any{fields.data[name]}
 		}
 		for _, v := range values {
+			// A form has no null, and an empty part would be an empty string.
+			if v == nil {
+				continue
+			}
 			headers := textproto.MIMEHeader{"Content-Disposition": {fmt.Sprintf(`form-data; name="%s"`, fieldQuote.Replace(name))}}
 			// OpenAPI sends an object as JSON unless its encoding says otherwise. Without
 			// the label, servers that pick a parser by part, such as Spring, reject it.
