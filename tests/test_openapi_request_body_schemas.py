@@ -23,6 +23,8 @@ def body_endpoint():
             self.end_headers()
             self.wfile.write(payload)
 
+        do_GET = do_POST
+
         def log_message(self, *args):
             pass
 
@@ -308,15 +310,74 @@ def test_all_of_multipart_body_gets_file_flags(tmp_path):
     assert params["caption"]["location"] == "body"
 
 
-def test_get_body_gets_no_whole_body_input(tmp_path):
-    spec = _spec("http://unused", {"type": "array", "items": {"type": "string"}})
-    operation = spec["paths"]["/pets"].pop("post")
-    spec["paths"]["/pets"]["get"] = operation
-    result = _run(tmp_path, spec, "create-pet", "--help")
+def _search_spec(server_url, body_schema, media="application/json"):
+    """A search that takes its conditions in the body of a GET, as Elasticsearch has it."""
+    spec = _spec(server_url, body_schema)
+    operation = spec["paths"].pop("/pets")["post"]
+    operation["requestBody"]["content"] = {media: {"schema": body_schema}}
+    operation["parameters"] = [
+        {"name": "kind", "in": "path", "required": True, "schema": {"type": "string"}},
+        {"name": "limit", "in": "query", "schema": {"type": "integer"}},
+    ]
+    spec["paths"]["/{kind}"] = {"get": {**operation, "operationId": "searchPets"}}
+    return spec
+
+
+SEARCH = {
+    "type": "object",
+    "properties": {"query": {"type": "object"}, "size": {"type": "integer"}},
+}
+
+
+@pytest.mark.parametrize(
+    "argv,stdin,body",
+    [
+        (["--query", '{"tag": "dog"}', "--size", "5"], None, {"query": {"tag": "dog"}, "size": 5}),
+        (["--req-json", '{"size": 5}'], None, {"size": 5}),
+        (["--stdin", "--size", "5"], '{"query": {}}', {"query": {}, "size": 5}),
+    ],
+)
+def test_get_body_is_sent(tmp_path, body_endpoint, argv, stdin, body):
+    spec = _search_spec(body_endpoint, SEARCH)
+    result = _run(tmp_path, spec, "search-pets", "--kind", "dogs", *argv, stdin=stdin)
     assert result.returncode == 0, result.stderr
-    assert "create-pet" in result.stdout
-    assert "--req-json" not in result.stdout
-    assert "--stdin" not in result.stdout
+    assert json.loads(result.stdout) == {"body": body, "type": "application/json"}
+
+
+def test_get_without_body_flags_sends_no_body(tmp_path, body_endpoint):
+    spec = _search_spec(body_endpoint, SEARCH)
+    result = _run(tmp_path, spec, "search-pets", "--kind", "dogs", "--limit", "2")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"body": "<no body>", "type": None}
+
+
+def test_get_body_goes_with_path_and_query_parameters(tmp_path):
+    spec = _search_spec("http://unused", SEARCH)
+    argv = ["search-pets", "--kind", "dogs", "--limit", "2", "--size", "5"]
+    result = _run(tmp_path, spec, "--dry-run", *argv)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "method": "GET",
+        "url": "http://unused/dogs?limit=2",
+        "headers": {"Content-Type": "application/json"},
+        "body": {"size": 5},
+    }
+
+
+@pytest.mark.parametrize(
+    "schema,media,argv,stdin,sent",
+    [
+        # No flags come from an array, so it can only be given whole.
+        ({"type": "array", "items": {"type": "string"}}, "application/json", ["--req-json", '["a"]'], None, ["a"]),
+        ({"type": "string"}, "text/plain", ["--stdin"], "a", "a"),
+    ],
+)
+def test_get_body_without_flags_is_sent_whole(tmp_path, schema, media, argv, stdin, sent):
+    spec = _search_spec("http://unused", schema, media)
+    result = _run(tmp_path, spec, "--dry-run", "search-pets", "--kind", "dogs", *argv, stdin=stdin)
+    assert result.returncode == 0, result.stderr
+    shown = json.loads(result.stdout)
+    assert (shown["method"], shown["headers"], shown["body"]) == ("GET", {"Content-Type": media}, sent)
 
 
 NULLABLE_BODY = {

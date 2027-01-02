@@ -324,9 +324,6 @@ func (c apiCommand) parse(args []string) (apiInput, error) {
 			return in, usageError("the following arguments are required: --%s", p.Name)
 		}
 	}
-	if c.method == "GET" {
-		return in, nil
-	}
 	if c.rawBody {
 		in.raw = source != ""
 	} else if source != "" {
