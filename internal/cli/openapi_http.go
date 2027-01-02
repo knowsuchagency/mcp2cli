@@ -216,9 +216,11 @@ func (c apiCommand) execute(o options, base string, args []string) error {
 		}
 	case apiMultipart:
 		if in.body != nil {
-			if _, ok := in.body.(*apiObject); !ok {
+			fields, ok := in.body.(*apiObject)
+			if !ok {
 				return fmt.Errorf("this operation takes a multipart form body; pass a JSON object")
 			}
+			c.joinArrays(fields)
 		}
 	default:
 		if media == "" {

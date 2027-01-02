@@ -42,6 +42,19 @@ func swaggerStyle(p *apiObject) apiStyle {
 	}
 }
 
+// joinArrays gives the arrays of a multipart form their collectionFormat. Those with
+// multi stay lists, which are sent as one part per item. So do those of OpenAPI 3,
+// which have no style here.
+func (c apiCommand) joinArrays(fields *apiObject) {
+	for i, p := range c.params {
+		style := c.styles[i]
+		items, ok := fields.data[p.key].([]any)
+		if ok && p.Location == "body" && style.style != "" && !style.explode {
+			fields.set(p.key, apiDelimited(p.key, items, style))
+		}
+	}
+}
+
 // Swagger declares non-body schemas inline and splits form fields into
 // individual parameters. Merge path overrides before separating the locations.
 func (c *apiCommand) addSwaggerParams(root *apiObject, op apiOperation) {

@@ -3,6 +3,7 @@
 import json
 import subprocess
 import threading
+from email import message_from_string
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import quote, quote_plus
@@ -180,6 +181,15 @@ def _run(tmp_path, spec, *argv, stdin=None):
     return json.loads(result.stdout)
 
 
+def _parts(got):
+    """The name and text of each part of a multipart body."""
+    message = message_from_string(f"Content-Type: {got['content_type']}\n\n{got['body']}")
+    return [
+        (part.get_param("name", header="Content-Disposition"), part.get_payload())
+        for part in message.get_payload()
+    ]
+
+
 def test_cached_swagger_spec_keeps_its_server_and_references(tmp_path, echo):
     url = f"http://{echo.host}/swagger.json"
     echo.served["/swagger.json"] = _spec(echo.host)
@@ -297,6 +307,42 @@ class TestSwagger2Requests:
         assert got["path"] == f"/v2/pets/1{in_url}2?not=3{in_url}4"
         assert got["x_ids"] == f"5{delimiter}6"
         assert got["body"] == f"form=7{quote_plus(delimiter)}8"
+
+    @pytest.mark.parametrize("argv", [
+        ["--status", "sold", "--tags", "a,b"],
+        ["--req-json", '{"status": "sold", "tags": ["a", "b"]}'],
+    ])
+    @pytest.mark.parametrize("collection_format,tags", [
+        (None, ["a,b"]), ("csv", ["a,b"]), ("ssv", ["a b"]), ("tsv", ["a\tb"]),
+        ("pipes", ["a|b"]), ("multi", ["a", "b"]),
+    ])
+    def test_multipart_arrays_follow_collection_format(
+        self, tmp_path, echo, collection_format, tags, argv
+    ):
+        spec = _spec(echo.host)
+        form = spec["paths"]["/pet/{petId}"]["post"]
+        form["consumes"] = ["multipart/form-data"]
+        if collection_format:
+            form["parameters"][2]["collectionFormat"] = collection_format
+        got = _run(tmp_path, spec, "update-pet-with-form", "--pet-id", "7", *argv)
+        assert _parts(got) == [("status", "sold"), *(("tags", tag) for tag in tags)]
+
+    def test_multipart_array_beside_a_path_array_with_its_name(self, tmp_path, echo):
+        ids = {"name": "ids", "type": "array", "items": {"type": "integer"}}
+        spec = _spec(echo.host)
+        spec["paths"] = {"/pets/{ids}": {"post": {
+            "operationId": "movePets",
+            "consumes": ["multipart/form-data"],
+            "parameters": [
+                {**ids, "in": "path", "required": True},
+                {**ids, "in": "formData", "collectionFormat": "multi"},
+                {**ids, "in": "formData", "name": "none"},
+            ],
+        }}}
+        got = _run(tmp_path, spec, "move-pets", "--ids", "1,2", "--req-json", '{"ids": [3, 4], "none": []}')
+        assert got["path"] == "/v2/pets/1,2"
+        # An empty list is empty text, as in a url-encoded form.
+        assert _parts(got) == [("ids", "3"), ("ids", "4"), ("none", "")]
 
     def test_form_data_is_sent_urlencoded(self, tmp_path, echo):
         got = _run(
