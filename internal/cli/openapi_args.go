@@ -161,6 +161,11 @@ func apiValue(raw, kind, item string) (any, error) {
 			}
 		}
 		if strings.Contains(kind, "number") {
+			// Send the digits as typed: a float loses those of a long ID, and a
+			// path such as /pets/5.0 is not /pets/5.
+			if n, err := coerce(trimmed, "number", ""); err == nil {
+				return n, nil
+			}
 			if n, err := strconv.ParseFloat(trimmed, 64); err == nil {
 				text := apiFloat(n)
 				if !strings.ContainsAny(text, ".eE") {
